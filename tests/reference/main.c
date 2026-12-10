@@ -1,11 +1,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "detector.h"
-int main(int argc, char **argv) {
+static int analyze(const char *image, const char *model) {
     pc_face_touch_result result;
     char *error = NULL;
-    if (argc < 2 || pc_analyze_face_touch(argv[1], argc > 2 ? argv[2] : NULL, &result, &error)) {
-        fprintf(stderr, "%s\n", error ? error : "missing input");
+    if (pc_analyze_face_touch(image, model, &result, &error)) {
+        fprintf(stderr, "%s\n", error ? error : "analysis failed");
         free(error);
         return 1;
     }
@@ -15,5 +15,18 @@ int main(int argc, char **argv) {
           result.region_width, result.region_height, result.chin_proximity, result.pinch_closeness,
           result.landmark_confidence, result.normalized_tip_distance, result.hand_scale,
           result.thumb_confidence, result.index_confidence, result.middle_confidence);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3 || argc % 2 == 0) {
+        fprintf(stderr, "usage: reference image model [image model ...]\n");
+        return 2;
+    }
+    for (int i = 1; i < argc; i += 2) {
+        if (analyze(argv[i], argv[i + 1]) != 0) {
+            return 1;
+        }
+    }
     return 0;
 }

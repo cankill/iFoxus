@@ -32,6 +32,11 @@ fn synthetic_pinch_matches_geometry_without_a_classifier() {
     assert_eq!((result.faces, result.hands), (1, 1));
     assert!(result.meets_thresholds(0.60, None));
     assert!(!result.meets_thresholds(0.60, Some(0.80)));
+    let empty = detector
+        .analyze(&path, Some(std::path::Path::new("")))
+        .unwrap();
+    assert!(empty.meets_thresholds(0.60, None));
+    assert!(empty.watch_probability.is_none());
     assert!(
         detector
             .analyze(&path, Some(std::path::Path::new("missing.mlmodelc")))

@@ -98,6 +98,7 @@ fn face_geometry(observation: &VNFaceObservation) -> Option<Face> {
 
 impl ChinDetector {
     pub fn analyze(&mut self, path: &Path, model: Option<&Path>) -> Result<Detection, String> {
+        let model = model.filter(|p| !p.as_os_str().is_empty());
         autoreleasepool(|_| self.analyze_frame(path, model))
     }
 

@@ -10,35 +10,30 @@ fn compare_frame_outputs_to_go_baseline() {
     let model = env::var_os("IFOCUS_MODEL").unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut detector = ChinDetector::default();
-    // Vision can use a different backend on a cold start while preparing its models.
-    // Warm both executables with the same positive frame before comparing steady-state results.
+    // Run the same sequence in one process per implementation, including warmup.
     let warmup = fixtures.join("pinch.jpg");
-    let run = Command::new(&reference)
-        .arg(&warmup)
-        .arg(&model)
-        .output()
-        .unwrap();
+    let images = ["blank.png", "pinch.jpg", "cool-pinch.jpg"];
+    let mut command = Command::new(reference);
+    command.arg(&warmup).arg(&model);
+    for image in images {
+        let frame = fixtures.join(image);
+        command.arg(&frame).arg("").arg(&frame).arg(&model);
+    }
+    let oracle = command.output().unwrap();
     assert!(
-        run.status.success(),
+        oracle.status.success(),
         "{}",
-        String::from_utf8_lossy(&run.stderr)
+        String::from_utf8_lossy(&oracle.stderr)
     );
+    let mut lines = std::str::from_utf8(&oracle.stdout).unwrap().lines();
+    lines.next().expect("reference warmup");
     detector.analyze(&warmup, Some(Path::new(&model))).unwrap();
-    for image in ["blank.png", "pinch.jpg", "cool-pinch.jpg"] {
+    for image in images {
         let path = fixtures.join(image);
         for model in [None, Some(Path::new(&model))] {
-            let output = Command::new(&reference)
-                .arg(&path)
-                .args(model)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let expected: Vec<f64> = std::str::from_utf8(&output.stdout)
-                .unwrap()
+            let expected: Vec<f64> = lines
+                .next()
+                .expect("reference frame")
                 .split_whitespace()
                 .map(|v| v.parse().unwrap())
                 .collect();
@@ -95,4 +90,5 @@ fn compare_frame_outputs_to_go_baseline() {
             }
         }
     }
+    assert!(lines.next().is_none());
 }
