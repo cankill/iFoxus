@@ -116,7 +116,6 @@ private func stableTestAssignment(_ record: Record) -> Bool {
 
 private func prepareDataset(datasetURL: URL, workURL: URL) throws -> (Int, Int) {
     let fileManager = FileManager.default
-    try? fileManager.removeItem(at: workURL)
     for split in ["training", "testing"] {
         for label in ["watch", "ignore"] {
             try fileManager.createDirectory(
@@ -168,7 +167,17 @@ private func prepareDataset(datasetURL: URL, workURL: URL) throws -> (Int, Int) 
 private func train(datasetURL: URL, outputURL: URL) throws {
     let fileManager = FileManager.default
     try fileManager.createDirectory(at: outputURL, withIntermediateDirectories: true)
-    let workURL = outputURL.appendingPathComponent("prepared", isDirectory: true)
+    let preferred = outputURL.appendingPathComponent("prepared", isDirectory: true)
+    let workURL: URL
+    do {
+        try fileManager.createDirectory(at: preferred, withIntermediateDirectories: false)
+        workURL = preferred
+    } catch CocoaError.fileWriteFileExists {
+        // Existing crops may also be the caller's input dataset.
+        workURL = outputURL.appendingPathComponent("prepared-" + UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: workURL, withIntermediateDirectories: false)
+    }
+    print("Prepared crops directory: \(workURL.path)")
     _ = try prepareDataset(datasetURL: datasetURL, workURL: workURL)
 
     let trainingURL = workURL.appendingPathComponent("training", isDirectory: true)

@@ -28,6 +28,7 @@ fn compare_frame_outputs_to_go_baseline() {
     let mut lines = std::str::from_utf8(&oracle.stdout).unwrap().lines();
     lines.next().expect("reference warmup");
     detector.analyze(&warmup, Some(Path::new(&model))).unwrap();
+    ifocus_vision::analyze_presence(&warmup).unwrap();
     for image in images {
         let path = fixtures.join(image);
         for model in [None, Some(Path::new(&model))] {
@@ -38,13 +39,13 @@ fn compare_frame_outputs_to_go_baseline() {
                 .map(|v| v.parse().unwrap())
                 .collect();
             assert_eq!(expected.len(), 20);
+            let result = detector.analyze(&path, model).unwrap();
             let presence = ifocus_vision::analyze_presence(&path).unwrap();
             assert_eq!(
                 (presence.humans, presence.faces),
                 (expected[0] as usize, expected[1] as usize)
             );
             let expected = &expected[2..];
-            let result = detector.analyze(&path, model).unwrap();
             assert_eq!(
                 (result.faces, result.hands),
                 (expected[0] as usize, expected[1] as usize)

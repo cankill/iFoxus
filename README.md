@@ -10,4 +10,4 @@ Run `cargo test --locked` on macOS with access to Apple Vision and Core ML. Run 
 
 The portrait in the test suite is generated, and the blue-tinted frame is derived from it. The tiny SyntheticTint model was trained with the original Swift trainer on two sets of tinted copies of the generated frame. It deliberately separates tints so tests cover both sides of the probability threshold. It is exclusively a test fixture.
 
-The original Swift trainer is in `tools/facetouch-trainer/main.swift`. Build it with `xcrun swiftc tools/facetouch-trainer/main.swift -o /tmp/ifocus-train` and run `/tmp/ifocus-train DATASET OUTPUT_DIRECTORY` to train a local classifier.
+The Swift trainer is in `tools/facetouch-trainer/main.swift`. Build it with `xcrun swiftc tools/facetouch-trainer/main.swift -o /tmp/ifocus-train` and run `/tmp/ifocus-train DATASET OUTPUT_DIRECTORY` to train a local classifier. On a repeat run it writes fresh crops to a separate directory and prints that directory. Existing crops are preserved.
