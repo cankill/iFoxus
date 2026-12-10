@@ -1,0 +1,13 @@
+[package]
+name = "ifocus-vision"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-vision = "0.3"
+objc2-core-ml = "0.3"
+objc2-core-foundation = "0.3"
+objc2-image-io = "0.3"
