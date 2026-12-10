@@ -1,6 +1,6 @@
 # iFocus
 
-The macOS detector analyzes one local image at a time. Apple Vision supplies face and hand landmarks. A compiled Core ML classifier, when supplied, scores the chin crop only after a geometric match.
+The Rust library analyzes one local image at a time on macOS. Use `analyze_presence` for counts of upper bodies and faces, and `ChinDetector::analyze` for chin-pinch detection. Apple Vision supplies face and hand landmarks. A compiled Core ML classifier, when supplied, scores the chin crop only after a geometric match.
 
 ## Compatibility baseline
 
@@ -9,3 +9,5 @@ Compare on the same Mac and macOS version with Go commit `7701f25` of `cankill/p
 Run `cargo test --locked` on macOS with access to Apple Vision and Core ML. Run the differential test with `tests/reference/compare.sh /path/to/parental-control`. To test another already compiled classifier, pass its directory as the second argument. The script builds the Objective-C reference from the pinned Go commit in a temporary directory and runs both detectors on the same fixtures.
 
 The portrait in the test suite is generated, and the blue-tinted frame is derived from it. The tiny SyntheticTint model was trained with the original Swift trainer on two sets of tinted copies of the generated frame. It deliberately separates tints so tests cover both sides of the probability threshold. It is exclusively a test fixture.
+
+The original Swift trainer is in `tools/facetouch-trainer/main.swift`. Build it with `xcrun swiftc tools/facetouch-trainer/main.swift -o /tmp/ifocus-train` and run `/tmp/ifocus-train DATASET OUTPUT_DIRECTORY` to train a local classifier.

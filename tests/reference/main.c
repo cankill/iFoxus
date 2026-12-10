@@ -9,6 +9,13 @@ static int analyze(const char *image, const char *model) {
         free(error);
         return 1;
     }
+    int humans = 0, faces = 0;
+    if (pc_analyze_presence(image, &humans, &faces, &error)) {
+        fprintf(stderr, "%s\n", error ? error : "presence analysis failed");
+        free(error);
+        return 1;
+    }
+    printf("%d %d ", humans, faces);
     printf("%d %d %d %d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n",
           result.faces, result.hands, result.pose_mode, result.classifier_available,
           result.score, result.classifier_score, result.region_x, result.region_y,

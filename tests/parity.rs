@@ -37,7 +37,13 @@ fn compare_frame_outputs_to_go_baseline() {
                 .split_whitespace()
                 .map(|v| v.parse().unwrap())
                 .collect();
-            assert_eq!(expected.len(), 18);
+            assert_eq!(expected.len(), 20);
+            let presence = ifocus_vision::analyze_presence(&path).unwrap();
+            assert_eq!(
+                (presence.humans, presence.faces),
+                (expected[0] as usize, expected[1] as usize)
+            );
+            let expected = &expected[2..];
             let result = detector.analyze(&path, model).unwrap();
             assert_eq!(
                 (result.faces, result.hands),

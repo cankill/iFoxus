@@ -68,3 +68,15 @@ fn model_gate_distinguishes_two_synthetic_frames() {
     drop(detector);
     std::fs::remove_dir_all(compiled).unwrap();
 }
+
+#[test]
+fn presence_counts_an_empty_frame_and_a_generated_portrait() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let blank = ifocus_vision::analyze_presence(&fixtures.join("blank.png")).unwrap();
+    assert_eq!((blank.humans, blank.faces), (0, 0));
+    assert!(!blank.present());
+    let portrait = ifocus_vision::analyze_presence(&fixtures.join("pinch.jpg")).unwrap();
+    assert_eq!(portrait.faces, 1);
+    assert!(portrait.present());
+    assert!(ifocus_vision::analyze_presence(&fixtures.join("missing.png")).is_err());
+}
