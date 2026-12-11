@@ -146,6 +146,11 @@ fn camera_samples_match_positive_and_negative_file_decisions() {
             );
             CFRetained::from_raw(NonNull::new(sample).unwrap())
         };
+        assert_eq!(
+            ifocus_vision::presence_in_sample(&sample).unwrap(),
+            ifocus_vision::analyze_presence(&path).unwrap(),
+            "{file}"
+        );
         let from_camera = detector.analyze_sample(&sample, &model).unwrap();
         assert_eq!(
             (from_camera.faces, from_camera.hands),

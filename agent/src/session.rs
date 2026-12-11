@@ -232,7 +232,7 @@ impl PresenceTiming {
         let interval = if interval >= 10 { interval } else { 60 };
         let grace = seconds("PRESENCE_IDLE_GRACE_SECONDS", 120);
         let grace = if grace < interval {
-            interval * 2
+            interval.saturating_mul(2)
         } else {
             grace
         };
@@ -267,9 +267,13 @@ pub(crate) fn run(
 ) -> io::Result<()> {
     let (sites, presence) = match mode {
         "sites" => (true, false),
-        "presence" => (false, true),
+        "presence" | "camera-presence" => (false, true),
         "both" => (true, true),
-        _ => return Err(io::Error::other("choose sites, presence or both")),
+        _ => {
+            return Err(io::Error::other(
+                "choose sites, presence, camera-presence or both",
+            ));
+        }
     };
     if !local_terminal() {
         return Err(io::Error::other(
@@ -312,7 +316,12 @@ pub(crate) fn run(
     if sites {
         println!("Recording foreground website domain time. Full addresses are not saved.");
     }
-    if presence {
+    let use_camera = mode == "camera-presence";
+    if use_camera {
+        println!(
+            "During the schedule, recent input counts as present. When idle, this session checks the camera for a person. Only the result and interval appear in reports."
+        );
+    } else if presence {
         println!(
             "Recording scheduled presence from recent input. Idle or unavailable input is recorded as unavailable."
         );
@@ -330,6 +339,7 @@ pub(crate) fn run(
     let mut last_poll = previous_site;
     let mut input = RecentInput::default();
     let mut denied = false;
+    let mut camera = use_camera.then(crate::camera::PresenceProbe::default);
     while !stop.load(Ordering::Relaxed) && local_terminal() {
         let at = Local::now();
         if presence && last_poll.elapsed() >= Duration::from_secs(1) {
@@ -339,12 +349,23 @@ pub(crate) fn run(
         if presence && last_check.elapsed() >= Duration::from_secs(interval.into()) {
             last_check = Instant::now();
             if interval <= 3600 && schedule.active_at(at).unwrap_or(false) {
-                let kind = if input.recent(last_check, grace) {
-                    1
-                } else {
-                    3
+                let scheduled = || {
+                    !stop.load(Ordering::Relaxed)
+                        && local_terminal()
+                        && schedule.active_at(Local::now()).unwrap_or(false)
                 };
-                record_presence(root, at, kind, interval, threshold)?;
+                let kind = if input.recent(last_check, grace) {
+                    Some(1)
+                } else if let Some(probe) = &mut camera {
+                    probe.observe(scheduled)
+                } else {
+                    Some(3)
+                };
+                if let Some(kind) = kind
+                    && scheduled()
+                {
+                    record_presence(root, at, kind, interval, threshold)?;
+                }
             }
         }
         if sites && previous_site.elapsed() >= site_interval {

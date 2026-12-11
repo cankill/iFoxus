@@ -111,18 +111,33 @@ impl Presence {
 }
 
 pub fn analyze_presence(path: &Path) -> Result<Presence, String> {
-    autoreleasepool(|_| {
-        let handler = image_handler(path)?;
-        let humans = unsafe { VNDetectHumanRectanglesRequest::new() };
-        unsafe { humans.setUpperBodyOnly(true) };
-        let faces = unsafe { VNDetectFaceRectanglesRequest::new() };
-        handler
-            .performRequests_error(&NSArray::<VNRequest>::from_slice(&[&humans, &faces]))
-            .map_err(|error| error.to_string())?;
-        Ok(Presence {
-            humans: unsafe { humans.results() }.map_or(0, |results| results.len()),
-            faces: unsafe { faces.results() }.map_or(0, |results| results.len()),
-        })
+    autoreleasepool(|_| presence_in_frame(image_handler(path)?.as_ref()))
+}
+
+pub fn presence_in_sample(sample: &objc2_core_media::CMSampleBuffer) -> Result<Presence, String> {
+    autoreleasepool(|_| presence_in_frame(&sample_handler(sample)))
+}
+
+fn sample_handler(sample: &objc2_core_media::CMSampleBuffer) -> Retained<VNImageRequestHandler> {
+    unsafe {
+        VNImageRequestHandler::initWithCMSampleBuffer_options(
+            VNImageRequestHandler::alloc(),
+            sample,
+            &NSDictionary::new(),
+        )
+    }
+}
+
+fn presence_in_frame(handler: &VNImageRequestHandler) -> Result<Presence, String> {
+    let humans = unsafe { VNDetectHumanRectanglesRequest::new() };
+    unsafe { humans.setUpperBodyOnly(true) };
+    let faces = unsafe { VNDetectFaceRectanglesRequest::new() };
+    handler
+        .performRequests_error(&NSArray::<VNRequest>::from_slice(&[&humans, &faces]))
+        .map_err(|error| error.to_string())?;
+    Ok(Presence {
+        humans: unsafe { humans.results() }.map_or(0, |results| results.len()),
+        faces: unsafe { faces.results() }.map_or(0, |results| results.len()),
     })
 }
 
@@ -158,13 +173,7 @@ impl ChinDetector {
         model: &Path,
     ) -> Result<Detection, String> {
         autoreleasepool(|_| {
-            let handler = unsafe {
-                VNImageRequestHandler::initWithCMSampleBuffer_options(
-                    VNImageRequestHandler::alloc(),
-                    sample,
-                    &NSDictionary::new(),
-                )
-            };
+            let handler = sample_handler(sample);
             self.analyze_frame(&handler, Some(model))
         })
     }

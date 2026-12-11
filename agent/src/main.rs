@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+mod camera;
+#[cfg(target_os = "macos")]
 mod detect;
 #[cfg(target_os = "macos")]
 mod gesture;
@@ -253,7 +255,7 @@ impl Telegram {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | session DATABASE_DIRECTORY sites|presence|both | gestures COMPILED_MODEL | helper-status";
+    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | session DATABASE_DIRECTORY sites|presence|camera-presence|both | gestures COMPILED_MODEL | helper-status";
     let mode = args.next().ok_or(usage)?;
     #[cfg(target_os = "macos")]
     if mode == "detect" {
@@ -333,7 +335,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let choice = option
             .as_deref()
             .and_then(|s| s.to_str())
-            .ok_or("usage: ifocus session DATABASE sites|presence|both")?;
+            .ok_or("usage: ifocus session DATABASE sites|presence|camera-presence|both")?;
         return Ok(session::run(&archive, choice, setting)?);
     }
     let token = setting("TG_BOT_TOKEN").ok_or("TG_BOT_TOKEN is required")?;
