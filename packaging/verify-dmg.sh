@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $# != 1 ]]; then echo "usage: verify-dmg.sh IMAGE.dmg" >&2; exit 2; fi
+image=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+work=$(mktemp -d)
+mounted=false
+cleanup() {
+    if "$mounted"; then hdiutil detach "$work/mount" -quiet || return; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+mkdir "$work/mount"
+hdiutil verify -quiet "$image"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/mount" "$image"
+mounted=true
+pkgutil --expand-full "$work/mount/iFocus.pkg" "$work/pkg"
+location=$(xmllint --xpath 'string(/pkg-info/@install-location)' "$work/pkg/PackageInfo")
+[[ "$location" == /opt/ifocus ]]
+payload=$work/pkg/Payload
+expected=$(printf '%s\n' ./ifocus ./ifocusd ./launchd ./launchd/com.simplemoves.ifocus.plist ./launchd/com.simplemoves.ifocusd.plist)
+actual=$(cd "$payload" && find . -mindepth 1 -print | LC_ALL=C sort)
+[[ "$expected" == "$actual" ]]
+for binary in ifocus ifocusd; do
+    [[ -f "$payload/$binary" && ! -L "$payload/$binary" && -x "$payload/$binary" ]]
+    [[ "$(lipo -archs "$payload/$binary")" == arm64 ]]
+    codesign --verify --strict "$payload/$binary"
+    codesign -dvv "$payload/$binary" 2>&1 | grep -Fx "Identifier=com.simplemoves.$binary"
+    plist="$payload/launchd/com.simplemoves.$binary.plist"
+    plutil -lint "$plist"
+    [[ "$(plutil -extract Label raw -o - "$plist")" == "com.simplemoves.$binary" ]]
+    [[ "$(plutil -extract ProgramArguments.0 raw -o - "$plist")" == "/opt/ifocus/$binary" ]]
+done

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.simplemoves.ifocus</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/ifocus/ifocus</string>
+    <string>agent</string>
+    <string>/opt/ifocus/data</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>IFOCUS_ENV</key><string>/opt/ifocus/config/agent.env</string></dict>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+</dict></plist>
