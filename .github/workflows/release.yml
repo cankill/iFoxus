@@ -1,11 +1,35 @@
 name: Build iFocus release
 on:
   push:
+    branches: [main]
     tags: ['v[0-9]*']
 permissions:
   contents: read
 jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test on Apple Silicon
+        run: |
+          test "$(uname -m)" = arm64
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo test --locked --workspace --all-targets
+      - name: Build and inspect the development package
+        run: |
+          umask 077
+          packaging/build-dmg.sh 0.1.0 target/dist
+          image=target/dist/iFocus-0.1.0-macos-arm64.dmg
+          packaging/verify-dmg.sh "$image"
+          (cd target/dist && shasum -a 256 -c iFocus-0.1.0-macos-arm64.dmg.sha256)
+
   release:
+    if: github.ref_type == 'tag'
+    needs: verify
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
@@ -16,12 +40,11 @@ jobs:
           persist-credentials: false
       - name: Validate release tag
         run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]'
-      - name: Test and compile arm64
+      - name: Compile release binaries
         run: |
           test "$(uname -m)" = arm64
           rustup update stable --no-self-update
           rustup default stable
-          cargo test --locked --workspace --all-targets
           cargo build --locked --release --target aarch64-apple-darwin -p ifocus -p ifocus-helper
       - name: Sign, notarize and verify
         env:
