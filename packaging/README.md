@@ -11,3 +11,9 @@ Open the DMG in Finder and run iFocus.pkg. The package places the binaries and t
 5. Copy com.simplemoves.ifocus.plist to that user's ~/Library/LaunchAgents and bootstrap the job in the user's gui launchd domain. The agent answers historical reports and domain restrictions. A local recording session is started separately with `ifocus track`.
 
 The development build is intended for a prepared test Mac. A distributable release requires Developer ID Application signatures on the binaries and DMG, a Developer ID Installer signature on the PKG, and a stapled notarization ticket.
+
+## Tagged releases
+
+The GitHub release workflow accepts tags of the form `v1.0.0-rc.1` or `v1.0.0`. It tests and compiles on an arm64 runner before importing signing material into a temporary keychain. It publishes the DMG and its post-stapling SHA-256 file after checking notarization, signatures and package contents. RC tags create prereleases.
+
+Set repository secrets `IFOCUS_CERTIFICATES` (base64 PKCS#12 containing the Developer ID Application and Developer ID Installer identities and keys), `IFOCUS_CERT_PASSWORD`, and `IFOCUS_NOTARY_KEY` (base64 App Store Connect team API private key). Set repository variables `IFOCUS_APP_IDENTITY` and `IFOCUS_PKG_IDENTITY` to the complete certificate names, and `IFOCUS_NOTARY_KEY_ID` and `IFOCUS_NOTARY_ISSUER` to the API key ID and issuer. Restrict release-tag creation to maintainers with signing authority.
