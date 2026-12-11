@@ -31,8 +31,10 @@ for binary in ifocus ifocusd; do
     if [[ "$binary" == ifocus ]]; then
         otool -P -X "$payload/$binary" > "$work/agent-info.plist"
         [[ -n "$(plutil -extract NSCameraUsageDescription raw -o - "$work/agent-info.plist")" ]]
+        [[ -n "$(plutil -extract NSAppleEventsUsageDescription raw -o - "$work/agent-info.plist")" ]]
         codesign --display --entitlements - --xml "$payload/$binary" > "$work/entitlements.plist" 2>/dev/null
         [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.camera' "$work/entitlements.plist")" == true ]]
+        [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.automation.apple-events' "$work/entitlements.plist")" == true ]]
     fi
     plist="$payload/launchd/com.simplemoves.$binary.plist"
     plutil -lint "$plist"

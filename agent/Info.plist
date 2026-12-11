@@ -3,5 +3,6 @@
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>com.simplemoves.ifocus</string>
   <key>CFBundleName</key><string>iFocus</string>
+  <key>NSAppleEventsUsageDescription</key><string>During a local site timing session, iFocus asks the foreground browser for the website domain to include in usage reports.</string>
   <key>NSCameraUsageDescription</key><string>iFocus uses the camera in a locally started session for chin gesture reminders or scheduled presence checks. Camera frames are processed on this Mac.</string>
 </dict></plist>
