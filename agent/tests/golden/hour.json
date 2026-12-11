@@ -1,0 +1,133 @@
+{
+  "blocks": [
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "Hour",
+          "style": "link",
+          "callback_data": "\fhub-hourly"
+        },
+        {
+          "text": "Day",
+          "style": "link",
+          "callback_data": "\fhub-daily"
+        },
+        {
+          "text": "Week",
+          "style": "link",
+          "callback_data": "\fhub-weekly"
+        }
+      ],
+      "align": "center"
+    },
+    {
+      "type": "heading",
+      "text": "Hour: 12.11 12:00",
+      "size": 6
+    },
+    {
+      "type": "table",
+      "cells": [
+        [
+          {
+            "text": "App",
+            "is_header": true,
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "Time",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          }
+        ],
+        [
+          {
+            "text": "Editor",
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "1m 3.005s",
+            "align": "right",
+            "valign": "middle"
+          }
+        ],
+        [
+          {
+            "text": "Total",
+            "is_header": true,
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "1m 3.005s",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          }
+        ]
+      ],
+      "is_compact": true
+    },
+    {
+      "type": "table",
+      "cells": [
+        [
+          {
+            "text": "Site",
+            "is_header": true,
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "Time",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          }
+        ],
+        [
+          {
+            "text": "example.org",
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "1m 5s",
+            "align": "right",
+            "valign": "middle"
+          }
+        ],
+        [
+          {
+            "text": "Total",
+            "is_header": true,
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "1m 5s",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          }
+        ]
+      ],
+      "is_compact": true
+    },
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "‹",
+          "style": "link",
+          "callback_data": "\fstat-prev|26"
+        }
+      ],
+      "align": "center"
+    }
+  ]
+}

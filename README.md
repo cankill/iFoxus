@@ -11,3 +11,11 @@ Run `cargo test --locked` on macOS with access to Apple Vision and Core ML. Run 
 The portrait in the test suite is generated, and the blue-tinted frame is derived from it. The tiny SyntheticTint model was trained with the original Swift trainer on two sets of tinted copies of the generated frame. It deliberately separates tints so tests cover both sides of the probability threshold. It is exclusively a test fixture.
 
 The Swift trainer is in `tools/facetouch-trainer/main.swift`. Build it with `xcrun swiftc tools/facetouch-trainer/main.swift -o /tmp/ifocus-train` and run `/tmp/ifocus-train DATASET OUTPUT_DIRECTORY` to train a local classifier. On a repeat run it writes fresh crops to a separate directory and prints that directory. Existing crops are preserved.
+
+## Historical Telegram reports
+
+Build the Rust agent with `cargo build --release -p ifocus`. Start `ifocus reports /path/to/archive` with a copy of a Go statistics database, a Telegram bot token in `TG_BOT_TOKEN`, and an explicit comma-separated `TG_ADMIN_IDS` allowlist. The agent also accepts the Go environment file via `PARENTAL_CONTROL_ENV` or `IFOCUS_ENV`. Environment variables take precedence.
+
+The command reads the archive once, then answers Telegram queries until interrupted. Use a test bot during migration so the running Go service and Rust agent do not compete for updates. The supported commands for historical usage are `/stats`, `/hourly`, `/daily`, `/weekly` and `/sites`. Existing period and navigation buttons remain usable. See the [reference command inventory](docs/command-compatibility.md).
+
+Run `cargo test --locked -p ifocus` for archive compatibility. The six JSON fixtures were produced by the Go report renderer and storage implementation at commit 7701f25 with the synthetic database in `agent/tests/archive` and local time fixed to 12 November 2026 at 14:20.

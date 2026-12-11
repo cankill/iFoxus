@@ -1,0 +1,55 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Sites: 12.11 12:00",
+      "size": 6
+    },
+    {
+      "type": "table",
+      "cells": [
+        [
+          {
+            "text": "Site",
+            "is_header": true,
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "Time",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          }
+        ],
+        [
+          {
+            "text": "example.org",
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "1m 5s",
+            "align": "right",
+            "valign": "middle"
+          }
+        ],
+        [
+          {
+            "text": "Total",
+            "is_header": true,
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "1m 5s",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          }
+        ]
+      ],
+      "is_compact": true
+    }
+  ]
+}
