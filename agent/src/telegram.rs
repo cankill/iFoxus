@@ -449,11 +449,13 @@ fn dispatch<'a>(
                 .unwrap_or_else(|_| "Could not read the last presence observation.".into());
             Ok((notice("Presence", &text), None))
         }
-        Kind::Video | Kind::Screen | Kind::Audio => Ok((
-            notice(
-                "Media unavailable",
-                "Live media capture is unavailable in this version of iFocus.",
-            ),
+        Kind::Video => Ok((notice("Video failed", "Camera video is unavailable."), None)),
+        Kind::Screen => Ok((
+            notice("Screenshot failed", "Screen capture is unavailable."),
+            None,
+        )),
+        Kind::Audio => Ok((
+            notice("Audio recording failed", "Microphone audio is unavailable."),
             None,
         )),
     };

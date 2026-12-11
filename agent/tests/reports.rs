@@ -516,7 +516,7 @@ fn damaged_history_does_not_suppress_media_navigation() {
     assert_eq!(calls[0].method, "answerCallbackQuery");
     assert_eq!(
         calls[1].body["rich_message"]["blocks"][0]["text"],
-        "Media unavailable"
+        "Screenshot failed"
     );
     assert!(
         ifocus::handle_current(
