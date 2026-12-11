@@ -46,15 +46,11 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           cargo build --locked --release --target aarch64-apple-darwin -p ifocus -p ifocus-helper
-      - name: Sign, notarize and verify
+      - name: Sign and verify the managed Mac release
         env:
           IFOCUS_CERTIFICATES: ${{ secrets.IFOCUS_CERTIFICATES }}
           IFOCUS_CERT_PASSWORD: ${{ secrets.IFOCUS_CERT_PASSWORD }}
-          IFOCUS_APP_IDENTITY: ${{ vars.IFOCUS_APP_IDENTITY }}
-          IFOCUS_PKG_IDENTITY: ${{ vars.IFOCUS_PKG_IDENTITY }}
-          IFOCUS_NOTARY_KEY: ${{ secrets.IFOCUS_NOTARY_KEY }}
-          IFOCUS_NOTARY_KEY_ID: ${{ vars.IFOCUS_NOTARY_KEY_ID }}
-          IFOCUS_NOTARY_ISSUER: ${{ vars.IFOCUS_NOTARY_ISSUER }}
+          IFOCUS_SIGNER_SHA256: ${{ vars.IFOCUS_SIGNER_SHA256 }}
         run: packaging/sign-release.sh "${GITHUB_REF_NAME#v}" "$GITHUB_WORKSPACE/target/dist"
       - name: Publish verified assets
         env:
@@ -64,4 +60,4 @@ jobs:
           image="target/dist/iFocus-${GITHUB_REF_NAME#v}-macos-arm64.dmg"
           args=(--verify-tag --generate-notes)
           if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then args+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "${args[@]}" "$image" "$image.sha256"
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" "$image" "$image.sha256" target/dist/iFocus-publisher.cer

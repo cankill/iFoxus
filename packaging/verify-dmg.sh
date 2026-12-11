@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-if [[ $# != 1 ]]; then echo "usage: verify-dmg.sh IMAGE.dmg" >&2; exit 2; fi
+if [[ $# -lt 1 || $# -gt 2 ]]; then echo "usage: verify-dmg.sh IMAGE.dmg [SIGNER_SHA256]" >&2; exit 2; fi
 image=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 work=$(mktemp -d)
 mounted=false
@@ -9,6 +9,17 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+pin=${2:-}
+if [[ $# == 2 && ! "$pin" =~ ^[0-9a-f]{64}$ ]]; then echo "Invalid certificate SHA-256" >&2; exit 2; fi
+verify_signer() {
+    codesign --verify --strict "$1"
+    codesign --display --extract-certificates="$work/signer" "$1" 2>/dev/null
+    [[ -f "$work/signer0" && "$(shasum -a 256 "$work/signer0" | cut -d' ' -f1)" == "$pin" ]] ||
+        { echo "Unexpected iFocus signer" >&2; return 1; }
+    /usr/bin/openssl x509 -inform DER -in "$work/signer0" -noout -checkend 0 >/dev/null
+    rm "$work/signer0"
+}
+if [[ -n "$pin" ]]; then verify_signer "$image"; fi
 mkdir "$work/mount"
 hdiutil verify -quiet "$image"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/mount" "$image"
@@ -26,7 +37,7 @@ actual_modes=$(lsbom -p fm/ "$work/pkg/Bom" | awk '{print $1, $2, $3}' | LC_ALL=
 for binary in ifocus ifocusd; do
     [[ -f "$payload/$binary" && ! -L "$payload/$binary" && -x "$payload/$binary" ]]
     [[ "$(lipo "$payload/$binary" -archs)" == arm64 ]]
-    codesign --verify --strict "$payload/$binary"
+    if [[ -n "$pin" ]]; then verify_signer "$payload/$binary"; else codesign --verify --strict "$payload/$binary"; fi
     codesign -dvv "$payload/$binary" 2>&1 | grep -Fx "Identifier=com.simplemoves.$binary"
     if [[ "$binary" == ifocus ]]; then
         otool -P -X "$payload/$binary" > "$work/agent-info.plist"

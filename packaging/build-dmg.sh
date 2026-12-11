@@ -15,15 +15,7 @@ payload=$work/payload
 image=$work/image
 mkdir -p "$payload/launchd" "$image"
 chmod 0755 "$payload" "$payload/launchd" "$image"
-: "${IFOCUS_APP_IDENTITY:=}"
-: "${IFOCUS_PKG_IDENTITY:=}"
-if [[ -n "$IFOCUS_APP_IDENTITY" || -n "$IFOCUS_PKG_IDENTITY" ]]; then
-    if [[ -z "$IFOCUS_APP_IDENTITY" || -z "$IFOCUS_PKG_IDENTITY" ]]; then
-        echo "supply both Developer ID identities" >&2
-        exit 2
-    fi
-fi
-
+identity=${IFOCUS_LOCAL_IDENTITY:-}
 target=aarch64-apple-darwin
 build_dir=${CARGO_TARGET_DIR:-"$project/target"}
 if [[ -z "${IFOCUS_BIN_DIR:-}" ]]; then
@@ -38,9 +30,9 @@ for binary in ifocus ifocusd; do
     lipo "$payload/$binary" -verify_arch arm64
     entitlements=()
     if [[ "$binary" == ifocus ]]; then entitlements=(--entitlements "$project/packaging/agent.entitlements"); fi
-    if [[ -n "$IFOCUS_APP_IDENTITY" ]]; then
-        codesign --force --options runtime --timestamp --identifier "com.simplemoves.$binary" \
-            ${entitlements[@]+"${entitlements[@]}"} ${keychain_args[@]+"${keychain_args[@]}"} --sign "$IFOCUS_APP_IDENTITY" "$payload/$binary"
+    if [[ -n "$identity" ]]; then
+        codesign --force --options runtime --timestamp=none --identifier "com.simplemoves.$binary" \
+            ${entitlements[@]+"${entitlements[@]}"} ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$payload/$binary"
     else
         codesign --force --identifier "com.simplemoves.$binary" ${entitlements[@]+"${entitlements[@]}"} --sign - "$payload/$binary"
     fi
@@ -49,18 +41,15 @@ for binary in ifocus ifocusd; do
     plutil -lint "$project/packaging/launchd/$plist"
     install -m 0644 "$project/packaging/launchd/$plist" "$payload/launchd/$plist"
 done
-pkg_args=()
-if [[ -n "$IFOCUS_PKG_IDENTITY" ]]; then pkg_args=(${keychain_args[@]+"${keychain_args[@]}"} --sign "$IFOCUS_PKG_IDENTITY" --timestamp); fi
 pkgbuild --root "$payload" --install-location /opt/ifocus --ownership recommended \
     --identifier com.simplemoves.ifocus.pkg --version "${version%%-*}" \
-    ${pkg_args[@]+"${pkg_args[@]}"} "$image/iFocus.pkg"
-if [[ -n "$IFOCUS_PKG_IDENTITY" ]]; then pkgutil --check-signature "$image/iFocus.pkg"; fi
+    "$image/iFocus.pkg"
 chmod 0644 "$image/iFocus.pkg"
 
 name="iFocus-$version-macos-arm64.dmg"
 hdiutil create -quiet -format UDZO -fs HFS+ -volname "iFocus $version" -srcfolder "$image" "$work/$name"
-if [[ -n "$IFOCUS_APP_IDENTITY" ]]; then
-    codesign --force --timestamp ${keychain_args[@]+"${keychain_args[@]}"} --sign "$IFOCUS_APP_IDENTITY" "$work/$name"
+if [[ -n "$identity" ]]; then
+    codesign --force --timestamp=none ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$work/$name"
     codesign --verify --strict "$work/$name"
 fi
 hdiutil verify "$work/$name"
