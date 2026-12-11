@@ -1,0 +1,68 @@
+//! Run the packaged detectors on a file chosen by the local user.
+use ifocus_vision::{ChinDetector, Pose, analyze_presence};
+use serde_json::json;
+use std::{error::Error, ffi::OsString, path::PathBuf};
+
+pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let usage = "usage: ifocus detect presence IMAGE | ifocus detect chin IMAGE [COMPILED_MODEL]";
+    let kind = args.next().ok_or(usage)?;
+    if kind == "review" {
+        return review(args);
+    }
+    let image = PathBuf::from(args.next().ok_or(usage)?);
+    let model = args.next().map(PathBuf::from);
+    if args.next().is_some() {
+        return Err(usage.into());
+    }
+    let output = if kind == "presence" && model.is_none() {
+        let result = analyze_presence(&image)?;
+        json!({"humans":result.humans, "faces":result.faces, "present":result.present()})
+    } else if kind == "chin" {
+        let result = ChinDetector::default().analyze(&image, model.as_deref())?;
+        let pinch = result.pinch.map(|p| json!({
+            "score":p.score,
+            "pose_mode":match p.pose { Pose::ThumbIndex => "thumb-index", Pose::IndexMiddle => "occluded-thumb-index-middle" },
+            "region_x":p.region.origin.x, "region_y":p.region.origin.y,
+            "region_width":p.region.size.width, "region_height":p.region.size.height,
+            "chin_proximity":p.chin_proximity, "pinch_closeness":p.pinch_closeness,
+            "landmark_confidence":p.landmark_confidence, "normalized_tip_distance":p.normalized_tip_distance,
+            "hand_scale":p.hand_scale, "thumb_confidence":p.thumb_confidence,
+            "index_confidence":p.index_confidence, "middle_confidence":p.middle_confidence,
+        }));
+        json!({"faces":result.faces,"hands":result.hands,"pinch":pinch,"watch_probability":result.watch_probability})
+    } else {
+        return Err(usage.into());
+    };
+    println!("{output}");
+    Ok(())
+}
+
+fn review(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    use ifocus_vision::review::{Reason, Thresholds};
+    let usage = "usage: ifocus detect review COMPILED_MODEL|- FRAME FRAME [FRAME ...]";
+    let model = args.next().ok_or(usage)?;
+    let model = (model != "-").then(|| PathBuf::from(model));
+    let mut detector = ChinDetector::default();
+    let mut scores = Vec::new();
+    for image in args {
+        let frame = detector.analyze(&PathBuf::from(image), model.as_deref())?;
+        scores.push((frame.pinch.map_or(0., |p| p.score), frame.watch_probability));
+    }
+    if scores.len() < 2 {
+        return Err(usage.into());
+    }
+    let percent = |name, fallback| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(fallback)
+    };
+    let policy = Thresholds::from_percent(
+        percent("FACE_TOUCH_THRESHOLD_PERCENT", 80),
+        percent("FACE_TOUCH_MODEL_THRESHOLD_PERCENT", 80),
+        percent("FACE_TOUCH_ACTIVE_LEARNING_MIN_PERCENT", 40),
+    );
+    let selected=policy.select(&scores,model.is_some()).map(|c|json!({"frame":c.frame,"review_reason":match c.reason { Reason::Alert => "model-alert", Reason::ActiveLearning => "active-learning" }}));
+    println!("{}", json!({"candidate":selected}));
+    Ok(())
+}

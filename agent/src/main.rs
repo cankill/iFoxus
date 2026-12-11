@@ -1,5 +1,9 @@
 #[cfg(target_os = "macos")]
+mod detect;
+#[cfg(target_os = "macos")]
 mod input;
+#[cfg(target_os = "macos")]
+mod labels;
 #[cfg(target_os = "macos")]
 mod recording;
 mod restrictions;
@@ -170,7 +174,13 @@ impl Telegram {
             let mut refreshed = None;
             for update in batch {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
-                let calls = match limits.and_then(|limits| limits.handle(admins, update)) {
+                let action = limits.and_then(|limits| limits.handle(admins, update));
+                #[cfg(target_os = "macos")]
+                let action = action.or_else(|| {
+                    limits?;
+                    labels::handle(history.archive_root()?, admins, update)
+                });
+                let calls = match action {
                     Some(result) => Ok(result),
                     None if !ifocus::authorized(admins, update) => Ok(Vec::new()),
                     None => {
@@ -203,8 +213,12 @@ impl Telegram {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | helper-status";
+    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | helper-status";
     let mode = args.next().ok_or(usage)?;
+    #[cfg(target_os = "macos")]
+    if mode == "detect" {
+        return detect::run(args);
+    }
     if mode == "helper-status" {
         if args.next().is_some() {
             return Err(usage.into());
@@ -217,6 +231,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     let option = args.next();
     if args.next().is_some() {
         return Err(usage.into());
+    }
+    if mode == "report-day" {
+        let date = option
+            .as_deref()
+            .and_then(|s| s.to_str())
+            .ok_or("usage: ifocus report-day DATABASE_DIRECTORY YYYY-MM-DD")?;
+        let date = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+        let now = Local::now();
+        let shift = (now.date_naive() - date).num_days();
+        if shift <= 0 {
+            return Err("choose a completed local calendar day".into());
+        }
+        let report = History::load(&archive)?.report(now, ifocus::Period::Day, shift)?;
+        println!(
+            "{}",
+            json!({"date":date, "application_millis":report.apps, "domain_millis":report.sites})
+        );
+        return Ok(());
     }
     #[cfg(target_os = "macos")]
     if mode == "recording" {
@@ -264,7 +296,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     if admins.iter().any(|id| *id <= 0) {
         return Err("invalid TG_ADMIN_IDS".into());
     }
-    let mut history = History::load(&archive)?;
     let http = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -277,8 +308,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     #[cfg(target_os = "macos")]
     if mode == "agent" {
-        return run_agent(telegram, history, admins, archive.canonicalize()?);
+        return run_agent(
+            telegram,
+            History::open_lazy(&archive),
+            admins,
+            archive.canonicalize()?,
+        );
     }
+    let mut history = History::load(&archive)?;
     let limits = (mode == "agent").then(restrictions::Restrictions::start);
     let ready_file = (mode == "agent").then(|| archive.join(".agent-ready"));
     telegram.serve(
@@ -300,11 +337,21 @@ fn run_agent(
     let preferences = recording::preference_file()?;
     let stop = workspace::stop_flag()?;
     let ready = database.join(".agent-ready");
+    let bot_stop = stop.clone();
     let bot = thread::spawn(move || {
+        if let Some(root) = history.archive_root()
+            && let Err(err) = labels::recover(root)
+        {
+            eprintln!("Could not recover pending label: {err}");
+        }
         let limits = restrictions::Restrictions::start();
-        telegram
-            .serve(&mut history, &admins, Some(&limits), Some(&ready))
-            .map_err(|err| err.to_string())
+        while !bot_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Err(err) = telegram.serve(&mut history, &admins, Some(&limits), Some(&ready)) {
+                eprintln!("Telegram polling stopped: {err}");
+            }
+            let _ = std::fs::remove_file(&ready);
+            thread::sleep(Duration::from_secs(30));
+        }
     });
     let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed) || bot.is_finished();
     // AppKit dispatches foreground application changes on the main thread.
@@ -323,7 +370,7 @@ fn run_agent(
     }
     if bot.is_finished() {
         bot.join()
-            .map_err(|_| "Telegram worker stopped unexpectedly")??;
+            .map_err(|_| "Telegram worker stopped unexpectedly")?;
     }
     Ok(())
 }

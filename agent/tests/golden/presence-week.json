@@ -1,0 +1,83 @@
+{
+  "blocks": [
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "Day",
+          "style": "link",
+          "callback_data": "\fpresence-report-day"
+        },
+        {
+          "text": "Week",
+          "style": "link",
+          "callback_data": "\fpresence-report-week"
+        }
+      ],
+      "align": "center"
+    },
+    {
+      "type": "heading",
+      "text": "Presence · Week: 09.11 - 15.11",
+      "size": 6
+    },
+    {
+      "type": "paragraph",
+      "text": "Present: 30s\nAway: 20s\nPresence: 60%\nAbsences: 1\nLongest away: 20s"
+    },
+    {
+      "type": "table",
+      "cells": [
+        [
+          {
+            "text": "Day",
+            "is_header": true,
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "Present",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          },
+          {
+            "text": "Away",
+            "is_header": true,
+            "align": "right",
+            "valign": "middle"
+          }
+        ],
+        [
+          {
+            "text": "Thu 12.11",
+            "align": "left",
+            "valign": "middle"
+          },
+          {
+            "text": "30s · 60%",
+            "align": "right",
+            "valign": "middle"
+          },
+          {
+            "text": "20s",
+            "align": "right",
+            "valign": "middle"
+          }
+        ]
+      ],
+      "is_compact": true
+    },
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "Settings",
+          "style": "link",
+          "callback_data": "\fhub-presence-settings"
+        }
+      ],
+      "align": "center"
+    }
+  ]
+}

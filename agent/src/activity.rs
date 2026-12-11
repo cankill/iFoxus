@@ -48,9 +48,18 @@ pub struct ActivityCheckpoint {
     pub events: Minute,
 }
 #[derive(Default)]
-struct PresenceDay {
+pub(crate) struct PresenceDay {
+    pub present: u64,
+    pub away: u64,
+    pub unavailable: u64,
+    pub absences: Vec<Absence>,
     intervals: Vec<(i64, i64)>,
     hours: BTreeSet<NaiveDateTime>,
+}
+pub(crate) struct Absence {
+    pub start: i64,
+    pub end: i64,
+    pub seconds: u64,
 }
 #[derive(Deserialize)]
 struct Presence {
@@ -140,15 +149,17 @@ fn records<T: serde::de::DeserializeOwned>(
     Ok(())
 }
 
-fn resolve(mut samples: Vec<Presence>) -> Vec<(i64, i64)> {
+fn resolve(mut samples: Vec<Presence>) -> PresenceDay {
     samples.sort_by_key(|s| s.at);
-    let mut result = Vec::new();
+    let mut day = PresenceDay::default();
     let mut i = 0;
+    let mut last_was_away = false;
     while i < samples.len() {
         let begin = i;
         let first = &samples[i];
+        let mut kind = first.kind;
         i += 1;
-        if first.kind == 2 {
+        if kind == 2 {
             while i < samples.len()
                 && samples[i].kind == 2
                 && samples[i].at - samples[i - 1].at
@@ -161,19 +172,44 @@ fn resolve(mut samples: Vec<Presence>) -> Vec<(i64, i64)> {
             } else {
                 3
             };
-            if (i - begin) as i64 >= threshold {
-                continue;
+            if ((i - begin) as i64) < threshold {
+                kind = 1;
             }
-        } else if first.kind != 1 {
-            continue;
         }
-        result.extend(
-            samples[begin..i]
-                .iter()
-                .map(|s| (s.at, s.at.saturating_add(s.seconds * 1_000_000_000))),
-        );
+        for s in &samples[begin..i] {
+            let seconds = s.seconds as u64;
+            let end = s.at.saturating_add(s.seconds * 1_000_000_000);
+            match kind {
+                1 => {
+                    day.present += seconds;
+                    day.intervals.push((s.at, end));
+                    day.hours.insert(bucket_hour(
+                        DateTime::from_timestamp_nanos(s.at).with_timezone(&Local),
+                    ));
+                }
+                2 => {
+                    day.away += seconds;
+                    if last_was_away
+                        && let Some(last) = day.absences.last_mut()
+                        && s.at <= last.end.saturating_add(5_000_000_000)
+                    {
+                        last.end = end;
+                        last.seconds += seconds;
+                    } else {
+                        day.absences.push(Absence {
+                            start: s.at,
+                            end,
+                            seconds,
+                        });
+                    }
+                }
+                3 => day.unavailable += seconds,
+                _ => continue,
+            }
+            last_was_away = kind == 2;
+        }
     }
-    result
+    day
 }
 
 fn monday(day: NaiveDate) -> Option<NaiveDate> {
@@ -249,14 +285,7 @@ impl Activity {
                                 == day
                     }))
                 })?;
-                let intervals = resolve(samples);
-                let hours = intervals
-                    .iter()
-                    .map(|(a, _)| {
-                        bucket_hour(DateTime::from_timestamp_nanos(*a).with_timezone(&Local))
-                    })
-                    .collect();
-                Ok(PresenceDay { intervals, hours })
+                Ok(resolve(samples))
             },
         )?;
         // An interrupted publisher leaves its absolute post-update values for replay.
@@ -279,6 +308,10 @@ impl Activity {
             Err(e) => return Err(e),
         }
         Ok(())
+    }
+
+    pub(crate) fn presence_days(&self) -> &BTreeMap<NaiveDate, PresenceDay> {
+        &self.presence.values
     }
 
     pub fn report(&self, now: DateTime<Local>, period: Period, shift: i64) -> io::Result<Summary> {

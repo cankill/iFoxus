@@ -77,3 +77,66 @@ fn activity_reports_match_go() {
         }
     }
 }
+
+#[test]
+fn presence_reports_match_go() {
+    if std::env::var("TZ").as_deref() != Ok("UTC") {
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "presence_reports_match_go"])
+                .env("TZ", "UTC")
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let history = History::load(root.join("archive")).unwrap();
+    let now = Local.with_ymd_and_hms(2026, 11, 12, 14, 20, 0).unwrap();
+    for (action, case) in [
+        ("presence-report-day", "day"),
+        ("presence-report-week", "week"),
+        ("presence-report-prev|1:1", "empty"),
+        ("presence-report-next|1:0", "day"),
+    ] {
+        let update = json!({"callback_query":{"id":"cb","from":{"id":1},"message":{"chat":{"id":1},"message_id":2},"data":format!("\u{c}{action}")}});
+        let calls = handle(&history, &[1], now, &update).unwrap();
+        let expected: Value = serde_json::from_slice(
+            &fs::read(root.join(format!("golden/presence-{case}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(calls[0].method, "answerCallbackQuery");
+        assert_eq!(calls[1].method, "editMessageText");
+        assert_eq!(calls[1].body["rich_message"], expected);
+    }
+}
+
+#[test]
+fn schedule_after_midnight_uses_the_previous_weekday_and_reads_updates() {
+    let temp = tempfile::tempdir().unwrap();
+    let history = History::load(temp.path()).unwrap();
+    let file = temp.path().join("presence-settings.json");
+    let query = json!({"message":{"from":{"id":10},"chat":{"id":10},"text":"/presence_status"}});
+    let text = |day, hour| {
+        let now = Local.with_ymd_and_hms(2026, 11, day, hour, 30, 0).unwrap();
+        let calls = handle(&history, &[10], now, &query).unwrap();
+        calls[0].body["rich_message"]["blocks"][1]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(text(12, 1), "No saved presence schedule.");
+    fs::write(&file,r#"{"version":1,"policy":{"enabled":true,"mode":"daily","start_minute":1200,"end_minute":120,"work_days":[3]}}"#).unwrap();
+    assert_eq!(
+        text(12, 1),
+        "Saved setting: On\nScheduled now: Yes\nSchedule: 20:00 - 02:00\nDays: Wed"
+    );
+    assert!(text(12, 2).contains("Scheduled now: No"));
+    fs::write(
+        &file,
+        r#"{"version":1,"policy":{"enabled":true,"mode":"until","until":"2026-11-01T12:00:00Z"}}"#,
+    )
+    .unwrap();
+    assert!(text(12, 1).contains("Scheduled now: No"));
+}

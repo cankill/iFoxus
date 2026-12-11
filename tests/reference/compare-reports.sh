@@ -16,7 +16,7 @@ cp "$project/tests/reference/intervals_test.go" "$scratch/go/internal/statistics
 cp -R "$project/agent/tests/archive" "$scratch/archive"
 (
     cd "$scratch/go"
-    TZ=UTC PARENTAL_CONTROL_DB="$scratch/archive" IFOCUS_GOLDEN="$scratch/golden" \
+    TZ=UTC GOTOOLCHAIN="${GOTOOLCHAIN:-go1.25.11}" PARENTAL_CONTROL_DB="$scratch/archive" IFOCUS_GOLDEN="$scratch/golden" \
         go test ./internal/bot -run '^TestExportIFocus$' -count=1
     TZ=UTC PARENTAL_CONTROL_DB="$scratch/counters" go test ./internal/statistics/statstorage -run '^TestIFocusCounters$' -count=1
 )

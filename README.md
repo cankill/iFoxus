@@ -2,6 +2,10 @@
 
 The Rust library analyzes one local image at a time on macOS. Use `analyze_presence` for counts of upper bodies and faces, and `ChinDetector::analyze` for chin-pinch detection. Apple Vision supplies face and hand landmarks. A compiled Core ML classifier, when supplied, scores the chin crop only after a geometric match.
 
+The installed binary also accepts `ifocus detect presence IMAGE` and `ifocus detect chin IMAGE [COMPILED_MODEL]`. Both commands analyze one selected local file and print JSON.
+
+`ifocus detect review COMPILED_MODEL FRAME FRAME [FRAME ...]` selects a candidate from local frames. Pass `-` for geometry-only evaluation. It requires two frames above threshold, returns the zero-based index of the best qualifying frame, and distinguishes alerts from active-learning samples. The three threshold settings use the Go environment names `FACE_TOUCH_THRESHOLD_PERCENT`, `FACE_TOUCH_MODEL_THRESHOLD_PERCENT` and `FACE_TOUCH_ACTIVE_LEARNING_MIN_PERCENT`.
+
 ## Compatibility baseline
 
 Compare on the same Mac and macOS version with Go commit `7701f25` of `cankill/parental-control`, using identical images and model. Counts, pose mode and threshold decisions must match exactly. The absolute tolerance is 0.000001 for normalized geometry and pose scores, and 0.0001 for the classifier probability. These tolerances are for comparing numeric results. Runtime threshold decisions use the original scores.
@@ -18,9 +22,15 @@ Build the Rust agent with `cargo build --release -p ifocus`. Start `ifocus repor
 
 The command serves Telegram queries until interrupted. Before each authorized update batch it refreshes application and activity buckets published by the Rust tracker. Use a test bot during migration so the running Go service and Rust agent do not compete for updates. The supported commands for historical usage are `/stats`, `/hourly`, `/daily`, `/weekly` and `/sites`. The `/activity` command renders an hourly, daily or weekly PNG with the archived input counts and presence intervals. Old navigation buttons can edit existing charts. Use `/info NAME` to look up tracked applications by the name shown in a usage report. The reader loads the Go `apps` dictionary, including multiple bundles with the same display name. Existing period and navigation buttons remain usable. See the [reference command inventory](docs/command-compatibility.md).
 
-Run `cargo test --locked -p ifocus` for archive compatibility. The twelve JSON fixtures were produced by the Go report renderer and storage implementation at commit 7701f25 with the synthetic database in `agent/tests/archive` and local time fixed to 12 November 2026 at 14:20.
+Use `/presence_status` to view the saved presence schedule and open daily or weekly historical reports. The report shows present, away and unavailable time. `/chin` summarizes the existing face-touch labels, model alerts and training counts from metadata.
 
-Run `tests/reference/compare-reports.sh /path/to/parental-control` to regenerate the twelve expected responses in a temporary directory and compare them with the checked-in fixtures.
+For a migration check, `ifocus report-day DATABASE_DIRECTORY YYYY-MM-DD` writes the completed local day's application and domain totals in milliseconds as JSON. This command runs offline.
+
+In `agent` mode an administrator can use the watch and ignore buttons on an existing Go Telegram message. iFocus updates the event and its trainer sidecar, preserves existing metadata and edits the message using the photo identifier already supplied by Telegram. Run `cargo test --locked -p ifocus --bin ifocus swift_trains_on_rust_labels -- --ignored` to train a temporary classifier with Swift and load it from Rust using the synthetic fixtures.
+
+Run `cargo test --locked -p ifocus` for archive compatibility. The fifteen JSON fixtures were produced by the Go report renderer and storage implementation at commit 7701f25 with the synthetic database in `agent/tests/archive` and local time fixed to 12 November 2026 at 14:20.
+
+Run `tests/reference/compare-reports.sh /path/to/parental-control` to regenerate the fifteen expected responses in a temporary directory and compare them with the checked-in fixtures.
 
 ## Foreground application time on macOS
 

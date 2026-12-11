@@ -38,6 +38,7 @@ pub struct History {
     root: Option<PathBuf>,
     app_hours: BTreeMap<NaiveDateTime, SystemTime>,
     dictionary_stamp: Option<SystemTime>,
+    domain_hours: BTreeMap<NaiveDateTime, [Option<SystemTime>; 2]>,
     pub(crate) activity: crate::activity::Activity,
     hours: BTreeMap<NaiveDateTime, Hour>,
     apps: BTreeMap<String, AppInfo>,
@@ -145,29 +146,32 @@ enum Source {
 }
 
 impl History {
-    pub fn load(root: impl AsRef<Path>) -> io::Result<Self> {
-        let root = root.as_ref();
-        let mut history = Self {
+    pub fn archive_root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub(crate) fn chin_summary(&self) -> io::Result<String> {
+        crate::chin::report(self.root.as_deref())
+    }
+
+    /// Bind a report reader without delaying local services on archive I/O.
+    pub fn open_lazy(root: &Path) -> Self {
+        Self {
             root: Some(root.to_owned()),
             ..Default::default()
-        };
-        history.refresh_apps(root)?;
-        for (name, source) in [("dom", Source::Domain), ("domctx", Source::Context)] {
-            let path = root.join(name);
-            match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_dir() => history.read_hours(&path, source)?,
-                Ok(_) => (),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
-            }
         }
-        history.activity.refresh(root)?;
+    }
+
+    pub fn load(root: impl AsRef<Path>) -> io::Result<Self> {
+        let mut history = Self::open_lazy(root.as_ref());
+        history.refresh()?;
         Ok(history)
     }
 
     pub fn refresh(&mut self) -> io::Result<()> {
         if let Some(root) = self.root.clone() {
             self.refresh_apps(&root)?;
+            self.refresh_domains(&root)?;
             self.activity.refresh(&root)?;
         }
         Ok(())
@@ -235,20 +239,51 @@ impl History {
             .filter_map(move |(id, info)| (display_name(id).to_lowercase() == name).then_some(info))
     }
 
-    fn read_hours(&mut self, dir: &Path, source: Source) -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let Some(at) = parse_hour(&entry.file_name().to_string_lossy()) else {
-                continue;
-            };
-            if !entry.file_type()?.is_dir() {
+    fn refresh_domains(&mut self, root: &Path) -> io::Result<()> {
+        let sources = [("dom", Source::Domain), ("domctx", Source::Context)];
+        let mut stamps = BTreeMap::<_, [Option<SystemTime>; 2]>::new();
+        for (index, (name, _)) in sources.iter().enumerate() {
+            let directory = root.join(name);
+            match fs::symlink_metadata(&directory) {
+                Ok(m) if m.is_dir() => (),
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir()
+                    && let Some(at) = parse_hour(&entry.file_name().to_string_lossy())
+                {
+                    stamps.entry(at).or_default()[index] = Some(entry.metadata()?.modified()?);
+                }
+            }
+        }
+        for (&at, stamp) in &stamps {
+            if self.domain_hours.get(&at) == Some(stamp) {
                 continue;
             }
-            let hour = self.hours.entry(at).or_default();
-            Self::read_hour(&entry.path(), source, hour)?;
+            let mut updated = Hour::default();
+            for (i, (name, source)) in sources.iter().enumerate() {
+                if stamp[i].is_some() {
+                    Self::read_hour(
+                        &root.join(name).join(at.format("%Y-%m-%dT%H").to_string()),
+                        *source,
+                        &mut updated,
+                    )?;
+                }
+            }
+            self.hours.entry(at).or_default().sites = updated.sites;
         }
+        for at in self.domain_hours.keys().filter(|k| !stamps.contains_key(k)) {
+            if let Some(hour) = self.hours.get_mut(at) {
+                hour.sites.clear();
+            }
+        }
+        self.domain_hours = stamps;
         Ok(())
     }
+
     fn read_hour(dir: &Path, source: Source, hour: &mut Hour) -> io::Result<()> {
         for record in fs::read_dir(dir)? {
             let record = record?;

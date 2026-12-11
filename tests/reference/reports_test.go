@@ -79,5 +79,26 @@ func TestExportIFocus(t *testing.T) {
 			}
 		}
 
+		for _, item := range []struct {
+			name   string
+			period types.ActivityPeriod
+			shift  int
+		}{
+			{"presence-day", types.ActivityDaily, 0},
+			{"presence-week", types.ActivityWeekly, 0},
+			{"presence-empty", types.ActivityDaily, 1},
+		} {
+			resp := s.GetPresence(item.period, item.shift)
+			resp.OlderShift, resp.HasOlder = s.NearestPresenceShift(item.period, item.shift, true)
+			resp.NewerShift, resp.HasNewer = s.NearestPresenceShift(item.period, item.shift, false)
+			data, err := json.MarshalIndent(renderPresenceReport(resp), "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(os.Getenv("IFOCUS_GOLDEN"), item.name+".json"), append(data, '\n'), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
 	})
 }

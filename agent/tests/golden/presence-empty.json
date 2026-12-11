@@ -1,0 +1,45 @@
+{
+  "blocks": [
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "Day",
+          "style": "link",
+          "callback_data": "\fpresence-report-day"
+        },
+        {
+          "text": "Week",
+          "style": "link",
+          "callback_data": "\fpresence-report-week"
+        }
+      ],
+      "align": "center"
+    },
+    {
+      "type": "heading",
+      "text": "Presence · Day: 11.11",
+      "size": 6
+    },
+    {
+      "type": "paragraph",
+      "text": "No Presence Data"
+    },
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "›",
+          "style": "link",
+          "callback_data": "\fpresence-report-next|1:0"
+        },
+        {
+          "text": "Settings",
+          "style": "link",
+          "callback_data": "\fhub-presence-settings"
+        }
+      ],
+      "align": "center"
+    }
+  ]
+}

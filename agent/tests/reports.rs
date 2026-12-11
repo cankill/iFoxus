@@ -157,3 +157,103 @@ fn unrepresentable_navigation_is_acknowledged() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].method, "answerCallbackQuery");
 }
+
+#[test]
+fn chin_summary_reads_existing_go_records_and_the_current_model_on_demand() {
+    let db = tempfile::tempdir().unwrap();
+    let history = History::load(db.path()).unwrap();
+    let read = || {
+        let msg = handle(&history, &[19], Local::now(), &command(19, "/chin")).unwrap();
+        assert!(msg[0].chart_png.is_none());
+        msg[0].body["rich_message"]["blocks"][1]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(read(), "No pinch candidates yet.");
+    let dir = db.path().join("face-touch");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("old.json"), "{}").unwrap();
+    std::fs::write(dir.join("broken.json"), "{").unwrap();
+    assert_eq!(
+        read(),
+        "No pinch candidates yet.\nPrevious hand-near-chin candidates preserved: 1"
+    );
+    for (id, record) in [
+        (
+            "a",
+            json!({"detector":"pinch-near-chin-v1","label":"watch","image_file":"images/a.jpg","diagnostics":{"classifier":"v1"},"captured_at":"2026-11-12T19:13:00+04:00"}),
+        ),
+        (
+            "b",
+            json!({"detector":"pinch-near-chin-v2","label":"ignore","review_reason":"active-learning","image_file":"images/b.jpg"}),
+        ),
+        (
+            "c",
+            json!({"detector":"pinch-near-chin-v2","label":"watch","review_reason":"model-alert"}),
+        ),
+        (
+            "d",
+            json!({"detector":"pinch-near-chin-v2","label":"pending"}),
+        ),
+    ] {
+        std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    let text = read();
+    assert_eq!(
+        text,
+        "Candidates: 4\nModel alerts: 2\nActive-learning samples: 1\n👍 Track: 2\n👎 Ignore: 1\nUnlabeled: 1\nAccepted among labeled: 67%\nDataset: 2 photos, 2 labeled\nTraining photos: 👍 1/50 · 👎 1/50\nModel: Not installed\nCollection: Active\nLatest: 12.11 19:13\nPrevious hand-near-chin candidates: 1"
+    );
+    for i in 0..98 {
+        let label = if i % 2 == 0 { "watch" } else { "ignore" };
+        std::fs::write(
+            dir.join(format!("sample{i}.json")),
+            json!({"detector":"pinch-near-chin-v2","image_file":"test.jpg","label":label})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    assert!(read().contains("Collection: Paused — training target reached"));
+    std::fs::create_dir_all(dir.join("models/ChinPinchClassifier.mlmodelc")).unwrap();
+    assert!(read().contains("Model: ChinPinchClassifier v1 — active\nCollection: Active"));
+    assert!(
+        handle(&history, &[19], Local::now(), &command(20, "/chin"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn refreshing_both_domain_formats_replaces_old_totals_after_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hour = "2026-11-12T12";
+    let legacy = root.join("dom").join(hour);
+    let context = root.join("domctx").join(hour);
+    let now = Local.with_ymd_and_hms(2026, 11, 12, 12, 30, 0).unwrap();
+    let mut history = History::open_lazy(root);
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("example.org.sdb"), "100").unwrap();
+    std::fs::create_dir_all(&context).unwrap();
+    std::fs::write(context.join("session.sdb"), json!({"domain":"example.org","millis":200,"browser_bundle_id":"com.apple.Safari","foreground_verified":true}).to_string()).unwrap();
+    history.refresh().unwrap();
+    assert_eq!(
+        history.report(now, Period::Hour, 0).unwrap().sites,
+        [("example.org".into(), 300)]
+    );
+    std::fs::remove_dir_all(legacy).unwrap();
+    history.refresh().unwrap();
+    assert_eq!(
+        history.report(now, Period::Hour, 0).unwrap().sites,
+        [("example.org".into(), 200)]
+    );
+    std::fs::remove_dir_all(context).unwrap();
+    history.refresh().unwrap();
+    assert!(
+        history
+            .report(now, Period::Hour, 0)
+            .unwrap()
+            .sites
+            .is_empty()
+    );
+}

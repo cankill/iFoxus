@@ -2,6 +2,7 @@
 #![cfg(target_os = "macos")]
 
 mod geometry;
+pub mod review;
 use geometry::{Face, Hand, Landmark};
 pub use geometry::{Pinch, Pose};
 

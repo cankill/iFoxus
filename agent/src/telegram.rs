@@ -1,3 +1,4 @@
+mod presence;
 use crate::{History, Period, Report};
 use chrono::{DateTime, Local};
 use serde_json::{Value, json};
@@ -41,15 +42,15 @@ fn button(text: &str, action: &str) -> Value {
 fn buttons(values: Vec<Value>) -> Value {
     json!({"type":"buttons","align":"center","buttons":values})
 }
+fn cell(text: &str, align: &str, header: bool) -> Value {
+    let mut cell = json!({"text":text,"align":align,"valign":"middle"});
+    if header {
+        cell["is_header"] = true.into()
+    }
+    cell
+}
 fn row(name: &str, value: &str, header: bool) -> Value {
-    let cell = |text: &str, align: &str| {
-        let mut cell = json!({"text":text,"align":align,"valign":"middle"});
-        if header {
-            cell["is_header"] = true.into()
-        }
-        cell
-    };
-    json!([cell(name, "left"), cell(value, "right")])
+    json!([cell(name, "left", header), cell(value, "right", header)])
 }
 fn table(title: &str, items: &[(String, u64)]) -> Value {
     let mut cells = vec![row(title, "Time", true)];
@@ -111,6 +112,8 @@ enum Kind {
     Usage,
     Sites,
     Activity,
+    Presence,
+    PresenceSettings,
 }
 
 #[derive(Clone, Copy)]
@@ -124,7 +127,7 @@ impl Query {
     fn command(name: &str) -> Option<Self> {
         let period = match name {
             "hourly" | "stats" | "sites" | "activity" => Period::Hour,
-            "daily" => Period::Day,
+            "daily" | "presence_status" => Period::Day,
             "weekly" => Period::Week,
             _ => return None,
         };
@@ -132,6 +135,7 @@ impl Query {
             period,
             kind: match name {
                 "sites" => Kind::Sites,
+                "presence_status" => Kind::PresenceSettings,
                 "activity" => Kind::Activity,
                 _ => Kind::Usage,
             },
@@ -141,16 +145,25 @@ impl Query {
 
     fn callback(data: &str) -> Option<Self> {
         let (action, payload) = data.split_once('|').unwrap_or((data, ""));
-        if let Some(suffix) = action.strip_prefix("activity-") {
+        if matches!(action, "hub-presence-settings" | "presence-status") {
+            return Self::command("presence_status");
+        }
+        let presence = action.starts_with("presence-report-");
+        if let Some(suffix) = action
+            .strip_prefix("presence-report-")
+            .or_else(|| action.strip_prefix("activity-"))
+        {
             let (period, shift) = match suffix {
-                "hourly" => (Period::Hour, 0),
-                "daily" => (Period::Day, 0),
-                "weekly" => (Period::Week, 0),
+                "hourly" if !presence => (Period::Hour, 0),
+                "day" if presence => (Period::Day, 0),
+                "week" if presence => (Period::Week, 0),
+                "daily" if !presence => (Period::Day, 0),
+                "weekly" if !presence => (Period::Week, 0),
                 "prev" | "next" => {
                     let (period, shift) = payload.split_once(':')?;
                     (
                         match period {
-                            "0" => Period::Hour,
+                            "0" if !presence => Period::Hour,
                             "1" => Period::Day,
                             "2" => Period::Week,
                             _ => return None,
@@ -163,7 +176,11 @@ impl Query {
             return Some(Self {
                 period,
                 shift,
-                kind: Kind::Activity,
+                kind: if presence {
+                    Kind::Presence
+                } else {
+                    Kind::Activity
+                },
             });
         }
         if let Some(hub) = action.strip_prefix("hub-") {
@@ -256,11 +273,20 @@ pub fn handle(
         if query.is_none()
             && matches!(
                 data.split('|').next(),
-                Some("activity-next" | "activity-prev")
+                Some(
+                    "activity-next"
+                        | "activity-prev"
+                        | "presence-report-prev"
+                        | "presence-report-next"
+                )
             )
             && let Some(ack) = calls.first_mut()
         {
-            ack.body["text"] = json!("Invalid activity period");
+            ack.body["text"] = json!(if data.starts_with("presence-") {
+                "Invalid presence period"
+            } else {
+                "Invalid activity period"
+            });
         }
         (&callback["message"], query, true)
     } else {
@@ -273,12 +299,20 @@ pub fn handle(
         };
         let (command, argument) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let name = command.split('@').next().unwrap_or("").to_lowercase();
-        if name == "info" {
+        if matches!(name.as_str(), "info" | "chin") {
             if let Some(chat) = msg["chat"]["id"].as_i64() {
+                let rich_message = if name == "chin" {
+                    let text = history
+                        .chin_summary()
+                        .unwrap_or_else(|_| "Storage unavailable.".to_owned());
+                    json!({"blocks":[{"type":"heading","size":6,"text":"Chin-pinch statistics"},{"type":"paragraph","text":text}]})
+                } else {
+                    app_info(history, argument.trim())
+                };
                 calls.push(ApiCall {
                     chart_png: None,
                     method: "sendRichMessage",
-                    body: json!({"chat_id":chat,"rich_message":app_info(history,argument.trim())}),
+                    body: json!({"chat_id":chat,"rich_message":rich_message}),
                 });
             }
             return Ok(calls);
@@ -289,7 +323,12 @@ pub fn handle(
         return Ok(calls);
     };
     let Some(q) = query else { return Ok(calls) };
-    let result = if q.kind == Kind::Activity {
+    let result = if q.kind == Kind::PresenceSettings {
+        Ok((presence::settings(history.archive_root(), now), None))
+    } else if q.kind == Kind::Presence {
+        presence::render(history.activity.presence_days(), now, q.period, q.shift)
+            .map(|m| (m, None))
+    } else if q.kind == Kind::Activity {
         history
             .activity
             .report(now, q.period, q.shift)

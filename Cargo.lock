@@ -136,6 +136,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link",
 ]
@@ -560,6 +561,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "ifocus-helper",
+ "ifocus-vision",
  "libc",
  "objc2",
  "objc2-app-kit",
