@@ -16,6 +16,8 @@ mod restrictions;
 #[cfg(target_os = "macos")]
 mod session;
 #[cfg(target_os = "macos")]
+mod sharing;
+#[cfg(target_os = "macos")]
 mod tracking;
 #[cfg(target_os = "macos")]
 mod workspace;
@@ -92,15 +94,36 @@ impl Telegram {
         payload: &Value,
         attachment: Option<(&str, &str, &[u8])>,
     ) -> Result<Value, Failure> {
+        self.multipart(
+            method,
+            payload,
+            attachment.map(|(name, mime, data)| (name, name, mime, data)),
+        )
+    }
+
+    fn multipart(
+        &self,
+        method: &str,
+        payload: &Value,
+        attachment: Option<(&str, &str, &str, &[u8])>,
+    ) -> Result<Value, Failure> {
         loop {
             let request = self.http.post(format!("{}/{method}", self.endpoint));
-            let response = if let Some((name, mime, bytes)) = attachment {
+            let response = if let Some((field, name, mime, bytes)) = attachment {
                 use ureq::unversioned::multipart::{Form, Part};
                 let fields: Vec<_> = payload
                     .as_object()
                     .expect("Telegram request object")
                     .iter()
-                    .map(|(key, value)| (key, value.to_string()))
+                    .map(|(key, value)| {
+                        (
+                            key,
+                            value
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| value.to_string()),
+                        )
+                    })
                     .collect();
                 let mut form = Form::new();
                 for (key, value) in &fields {
@@ -110,7 +133,7 @@ impl Telegram {
                     .file_name(name)
                     .mime_str(mime)
                     .expect("application-supplied MIME type");
-                request.send(form.part(name, photo))
+                request.send(form.part(field, photo))
             } else {
                 request.send_json(payload)
             }
@@ -234,6 +257,15 @@ impl Telegram {
                         continue;
                     }
                 }
+                #[cfg(target_os = "macos")]
+                if limits.is_some()
+                    && let Some(root) = history.archive_root()
+                    && let Some(delivery) = sharing::handle(self, root, admins, update)
+                {
+                    delivery?;
+                    offset = next;
+                    continue;
+                }
                 let action = schedule
                     .and_then(|s| s.handle(admins, Local::now(), update))
                     .or_else(|| limits.and_then(|limits| limits.handle(admins, update)));
@@ -311,7 +343,7 @@ fn bot_config(
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | session DATABASE_DIRECTORY sites|presence|camera-presence|both | gestures COMPILED_MODEL | helper-status";
+    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | session DATABASE_DIRECTORY sites|presence|camera-presence|both | gestures COMPILED_MODEL | share DATABASE [--url URL] [--screen PNG] [--video MP4] [--audio MP3] | helper-status";
     let mode = args.next().ok_or(usage)?;
     #[cfg(target_os = "macos")]
     if mode == "detect" {
@@ -326,6 +358,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let archive = PathBuf::from(args.next().ok_or(usage)?);
+    #[cfg(target_os = "macos")]
+    if mode == "share" {
+        return Ok(sharing::run(&archive, args)?);
+    }
     let option = args.next();
     if args.next().is_some() {
         return Err(usage.into());
@@ -474,76 +510,85 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
-    fn capture_upload() -> (Telegram, thread::JoinHandle<(String, Vec<u8>)>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}/botTEST", listener.local_addr().unwrap());
-        let server = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(&socket);
-            let mut headers = String::new();
+    fn capture_request(listener: &TcpListener) -> (String, Vec<u8>) {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            headers.push_str(&line);
+        }
+        let mut body = Vec::new();
+        if headers
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
             loop {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
+                let size = usize::from_str_radix(line.trim(), 16).unwrap();
+                if size == 0 {
                     break;
                 }
-                headers.push_str(&line);
+                let mut chunk = vec![0; size];
+                reader.read_exact(&mut chunk).unwrap();
+                body.extend(chunk);
+                let mut crlf = [0; 2];
+                reader.read_exact(&mut crlf).unwrap();
             }
-            let mut body = Vec::new();
-            if headers
-                .to_ascii_lowercase()
-                .contains("transfer-encoding: chunked")
-            {
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    let size = usize::from_str_radix(line.trim(), 16).unwrap();
-                    if size == 0 {
-                        break;
-                    }
-                    let mut chunk = vec![0; size];
-                    reader.read_exact(&mut chunk).unwrap();
-                    body.extend(chunk);
-                    let mut crlf = [0; 2];
-                    reader.read_exact(&mut crlf).unwrap();
-                }
-            } else {
-                let length = headers
-                    .lines()
-                    .filter_map(|l| l.split_once(':'))
-                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                    .unwrap()
-                    .1
-                    .trim()
-                    .parse()
-                    .unwrap();
-                body.resize(length, 0);
-                reader.read_exact(&mut body).unwrap();
-            }
-            let reply = r#"{"ok":true,"result":{}}"#;
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            (headers, body)
-        });
-        let telegram = Telegram {
-            http: ureq::agent(),
-            endpoint,
-        };
-        (telegram, server)
+        } else {
+            let length = headers
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .unwrap()
+                .1
+                .trim()
+                .parse()
+                .unwrap();
+            body.resize(length, 0);
+            reader.read_exact(&mut body).unwrap();
+        }
+        let reply = r#"{"ok":true,"result":{}}"#;
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        (headers, body)
+    }
+
+    type CapturedRequest = (String, Vec<u8>);
+
+    pub(super) fn capture_requests(
+        count: usize,
+    ) -> (Telegram, thread::JoinHandle<Vec<CapturedRequest>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/botTEST", listener.local_addr().unwrap());
+        let server =
+            thread::spawn(move || (0..count).map(|_| capture_request(&listener)).collect());
+        (
+            Telegram {
+                http: ureq::agent(),
+                endpoint,
+            },
+            server,
+        )
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn selected_gesture_reaches_telegram_and_relabeling_updates_the_training_pair() {
         let db = tempfile::tempdir().unwrap();
-        let (bot, http) = capture_upload();
+        let (bot, http) = capture_requests(1);
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/pinch.jpg");
         let output = db.path().join("selected.jpg");
         ifocus_vision::training_jpeg(&source, &output).unwrap();
@@ -564,7 +609,7 @@ mod tests {
             )
         };
         submit().unwrap();
-        let (headers, body) = http.join().unwrap();
+        let (headers, body) = http.join().unwrap().pop().unwrap();
         assert!(headers.starts_with("POST /botTEST/sendRichMessage"));
         assert!(body.windows(bytes.len()).any(|p| p == bytes));
         let dataset = db.path().join("face-touch");
@@ -603,7 +648,7 @@ mod tests {
 
     #[test]
     fn sends_activity_chart_and_edit_fields_as_multipart() {
-        let (telegram, server) = capture_upload();
+        let (telegram, server) = capture_requests(1);
         let message = json!({"blocks":[{"type":"photo","photo":{"type":"photo","media":"attach://activity.png"}}]});
         let png = b"\x89PNG\r\n\x1a\n";
         assert!(
@@ -615,7 +660,7 @@ mod tests {
                 )
                 .is_ok()
         );
-        let (headers, body) = server.join().unwrap();
+        let (headers, body) = server.join().unwrap().pop().unwrap();
         assert!(headers.starts_with("POST /botTEST/editMessageText "));
         assert!(headers.contains("multipart/form-data; boundary="));
         let text = String::from_utf8_lossy(&body);

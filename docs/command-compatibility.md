@@ -13,3 +13,5 @@ Reference: cankill/parental-control at 7701f25. Issue numbers refer to GitHub is
 | #8, #9 | /chin | face-touch-label | Show classifier statistics and record the selected label for a sample. Label payloads carry the record ID and watch/ignore. |
 
 The historical report reader accepts Go's form-feed callback prefix followed by the action and optional pipe-delimited payload. On archive copies, live foreground markers are unavailable. Telegram administrator IDs come from the explicit local configuration. A missing allowlist stops startup.
+
+The Rust agent supports local sharing in private administrator chats. During a foreground `ifocus share` session the URL and media commands deliver the items chosen on the Mac at startup. Unlike the Go commands, they do not query the current tab or start a new recording. The supplied audio clip retains its duration. Both direct commands and the existing hub buttons use the same source.
