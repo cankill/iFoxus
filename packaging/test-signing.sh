@@ -18,7 +18,10 @@ IFOCUS_SIGNER_SHA256=$("$project/packaging/create-local-identity.sh")
 export IFOCUS_SIGNER_SHA256
 security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$IFOCUS_SIGNING_KEYCHAIN" >/dev/null
 unset password IFOCUS_CERTIFICATES IFOCUS_CERT_PASSWORD
-"$project/packaging/sign-release.sh" 0.1.0-rc.1 "$1"
+if ! "$project/packaging/sign-release.sh" 0.1.0-rc.1 "$1"; then
+    security find-identity -p codesigning "$IFOCUS_SIGNING_KEYCHAIN" >&2
+    exit 1
+fi
 image="$1/iFocus-0.1.0-rc.1-macos-arm64.dmg"
 if "$project/packaging/verify-dmg.sh" "$image" "$(printf '%064d' 0)" > "$work/rejection" 2>&1; then
     echo "Accepted an unexpected signer" >&2

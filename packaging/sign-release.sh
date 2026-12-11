@@ -26,12 +26,17 @@ if [[ -n "${IFOCUS_CERTIFICATES:-}" ]]; then
     unset password IFOCUS_CERT_PASSWORD
 fi
 export IFOCUS_SIGNING_KEYCHAIN=${IFOCUS_SIGNING_KEYCHAIN:-$(security default-keychain -d user | sed -E 's/^[[:space:]]*"//; s/"$//')}
+# Older codesign releases also consult the user's search list when looking up
+# a private key. Only modify the disposable GitHub-hosted runner's search list.
+if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+    security list-keychains -d user -s "$IFOCUS_SIGNING_KEYCHAIN"
+fi
 security find-certificate -p -c 'iFocus Local Signing' "$IFOCUS_SIGNING_KEYCHAIN" |
     /usr/bin/openssl x509 -outform DER > "$work/publisher.der"
 [[ "$(shasum -a 256 "$work/publisher.der" | cut -d' ' -f1)" == "$IFOCUS_SIGNER_SHA256" ]] ||
     { echo "Signing keychain does not match the configured publisher" >&2; exit 1; }
 # codesign selects Keychain identities by SHA-1. The release pin is SHA-256.
-IFOCUS_LOCAL_IDENTITY=$(shasum -a 1 "$work/publisher.der" | cut -d' ' -f1)
+IFOCUS_LOCAL_IDENTITY=$(shasum -a 1 "$work/publisher.der" | cut -d' ' -f1 | tr 'a-f' 'A-F')
 export IFOCUS_LOCAL_IDENTITY
 "$project/packaging/build-dmg.sh" "$1" "$work/dist"
 name="iFocus-$1-macos-arm64.dmg"
