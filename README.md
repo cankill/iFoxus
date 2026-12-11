@@ -21,3 +21,11 @@ The command reads the archive once, then answers Telegram queries until interrup
 Run `cargo test --locked -p ifocus` for archive compatibility. The six JSON fixtures were produced by the Go report renderer and storage implementation at commit 7701f25 with the synthetic database in `agent/tests/archive` and local time fixed to 12 November 2026 at 14:20.
 
 Run `tests/reference/compare-reports.sh /path/to/parental-control` to regenerate the six expected responses in a temporary directory and compare them with the checked-in fixtures.
+
+## Foreground application time on macOS
+
+Start `ifocus track /path/to/database` in the user's graphical session with an existing, writable database directory. During migration use a private copy of the Go database. Both applications write the same counter files and Go does not participate in the Rust writer lock.
+
+The foreground session listens for application switches through NSWorkspace. It writes elapsed milliseconds to Go-compatible hourly buckets, saves bundle metadata for `/info`, and excludes the macOS login window from usage totals. It checkpoints every 30 seconds and flushes on Ctrl-C or SIGTERM. Opening `ifocus reports` after a session loads the new totals. Recording only covers the time that the tracking process runs.
+
+The report comparison script also replays switches across an hour boundary, a lock interval and a restart in Go and Rust, and compares their application counters byte for byte.

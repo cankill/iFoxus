@@ -34,9 +34,9 @@ pub struct History {
     apps: BTreeMap<String, AppInfo>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
-pub(crate) struct AppInfo {
+pub struct AppInfo {
     pub bundle_id: String,
     pub name: String,
     pub version: String,

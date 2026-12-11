@@ -1,3 +1,8 @@
+#[cfg(target_os = "macos")]
+mod tracking;
+#[cfg(target_os = "macos")]
+mod workspace;
+
 use chrono::Local;
 use ifocus::{History, handle};
 use serde::Deserialize;
@@ -124,15 +129,19 @@ impl Telegram {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("reports")) {
-        return Err("usage: ifocus reports ARCHIVE_DIRECTORY".into());
-    }
-    let archive = PathBuf::from(
-        args.next()
-            .ok_or("supply a copy of the Go statistics database")?,
-    );
+    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | ifocus track DATABASE_DIRECTORY";
+    let mode = args.next().ok_or(usage)?;
+    let archive = PathBuf::from(args.next().ok_or(usage)?);
     if args.next().is_some() {
-        return Err("usage: ifocus reports ARCHIVE_DIRECTORY".into());
+        return Err(usage.into());
+    }
+    #[cfg(target_os = "macos")]
+    if mode == "track" {
+        workspace::track(&archive)?;
+        return Ok(());
+    }
+    if mode != "reports" {
+        return Err(usage.into());
     }
     let mut settings = HashMap::new();
     if let Some(path) = env::var_os("IFOCUS_ENV").or_else(|| env::var_os("PARENTAL_CONTROL_ENV")) {
