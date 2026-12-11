@@ -6,10 +6,11 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::atomic::Ordering,
     thread,
     time::{Duration, Instant},
@@ -104,14 +105,15 @@ fn selected(item: Item, arg: OsString) -> io::Result<Vec<u8>> {
         Item::Screen => data.starts_with(b"\x89PNG\r\n\x1a\n"),
         Item::Video => data.get(4..8) == Some(b"ftyp"),
         Item::Audio => {
-            data.starts_with(b"ID3")
+            (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE"))
+                || data.starts_with(b"ID3")
                 || data.first() == Some(&0xff) && data.get(1).is_some_and(|b| b & 0xe0 == 0xe0)
         }
         Item::Url => unreachable!(),
     };
     if !matches_format || data.len() > item.limit() {
         return Err(io::Error::other(
-            "choose a PNG screenshot, MP4 video or MP3 recording within the Telegram upload limit",
+            "choose a PNG screenshot, MP4 video or WAV/MP3 recording within the Telegram upload limit",
         ));
     }
     Ok(data)
@@ -217,6 +219,56 @@ fn fetch(db: &Path, item: Item) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+fn duration(text: &str) -> i64 {
+    text.trim()
+        .split_once(char::is_whitespace)
+        .and_then(|(_, rest)| rest.trim().parse::<i64>().ok())
+        .unwrap_or(5)
+        .clamp(1, 60)
+}
+
+fn audio_excerpt(bytes: &[u8], seconds: i64) -> io::Result<Vec<u8>> {
+    let work = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let source = work.path().join(if bytes.starts_with(b"RIFF") {
+        "input.wav"
+    } else {
+        "input.mp3"
+    });
+    let out = work.path().join("excerpt.m4a");
+    fs::write(&source, bytes)?;
+    let mut process = Command::new("/usr/bin/avconvert")
+        .arg("--source")
+        .arg(source)
+        .args(["--preset", "PresetAppleM4A", "--duration"])
+        .arg(seconds.to_string())
+        .arg("--output")
+        .arg(&out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = process.try_wait()? {
+            if status.success() {
+                return fs::read(out);
+            }
+            return Err(io::Error::other("could not convert the selected audio"));
+        }
+        if started.elapsed() >= Duration::from_secs(20) {
+            let _ = process.kill();
+            process.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "audio conversion timed out",
+            ));
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+}
+
 pub(crate) fn handle(
     bot: &crate::Telegram,
     db: &Path,
@@ -275,6 +327,24 @@ pub(crate) fn handle(
                 json!({"chat_id":chat,"text":std::str::from_utf8(&bytes)?,"link_preview_options":{"is_disabled":true}}),
             );
         }
+        let bytes = if item == Item::Audio {
+            let seconds = if callback.is_some() {
+                5
+            } else {
+                duration(msg["text"].as_str().unwrap_or(""))
+            };
+            match audio_excerpt(&bytes, seconds) {
+                Ok(clip) => clip,
+                Err(_) => {
+                    return send(
+                        "sendMessage",
+                        json!({"chat_id":chat,"text":"Could not prepare the selected audio clip."}),
+                    );
+                }
+            }
+        } else {
+            bytes
+        };
         let (method, field, file, mime, caption) = match item {
             Item::Video => (
                 "sendVideo",
@@ -293,8 +363,8 @@ pub(crate) fn handle(
             Item::Audio => (
                 "sendAudio",
                 "audio",
-                "shared.mp3",
-                "audio/mpeg",
+                "shared.m4a",
+                "audio/mp4",
                 "Previously recorded clip shared from this Mac",
             ),
             _ => unreachable!(),
@@ -318,7 +388,21 @@ pub(crate) fn handle(
 mod tests {
     use super::*;
     use crate::tests::capture_requests;
-    use std::os::unix::fs::PermissionsExt;
+    fn wave(seconds: u32) -> Vec<u8> {
+        let size = seconds * 44100 * 2;
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend((size + 36).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend([1, 0, 1, 0]);
+        bytes.extend(44100u32.to_le_bytes());
+        bytes.extend(88200u32.to_le_bytes());
+        bytes.extend([2, 0, 16, 0]);
+        bytes.extend(b"data");
+        bytes.extend(size.to_le_bytes());
+        bytes.resize(bytes.len() + size as usize, 0);
+        bytes
+    }
 
     #[test]
     fn delivery_uses_only_selected_material_in_an_admins_private_chat() {
@@ -344,7 +428,7 @@ mod tests {
             (b'u', url.as_bytes().to_vec()),
             (b's', b"sample PNG".to_vec()),
             (b'v', b"sample MP4".to_vec()),
-            (b'a', b"sample MP3".to_vec()),
+            (b'a', wave(2)),
         ]);
         let server = thread::spawn(move || {
             for stream in listener.incoming().take(5) {
@@ -379,7 +463,7 @@ mod tests {
         for (index, method, field, expected) in [
             (1, "sendVideo", "video", "sample MP4"),
             (2, "sendVideo", "video", "sample MP4"),
-            (3, "sendAudio", "audio", "sample MP3"),
+            (3, "sendAudio", "audio", "ftyp"),
             (5, "sendPhoto", "photo", "sample PNG"),
         ] {
             assert!(
@@ -423,6 +507,34 @@ mod tests {
         ] {
             assert!(selected(Item::Url, url.into()).is_err());
         }
+        for (cmd, expected) in [
+            ("/record", 5),
+            ("/record invalid", 5),
+            ("/record 1 2", 5),
+            ("/record 0", 1),
+            ("/record 99", 60),
+            ("/record 2", 2),
+        ] {
+            assert_eq!(duration(cmd), expected);
+        }
+        let encoded = audio_excerpt(&wave(3), 1).unwrap();
+        let tmp = tempfile::Builder::new().suffix(".m4a").tempfile().unwrap();
+        fs::write(tmp.path(), encoded).unwrap();
+        let info = Command::new("/usr/bin/afinfo")
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        let info = String::from_utf8_lossy(&info.stdout);
+        let length = info
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("estimated duration:"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert!((length - 1.0).abs() < 0.1, "encoded duration {length}");
         let junk = tempfile::NamedTempFile::new().unwrap();
         assert!(selected(Item::Screen, junk.path().into()).is_err());
     }
