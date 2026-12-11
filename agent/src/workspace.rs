@@ -48,7 +48,7 @@ fn app_info(app: &NSRunningApplication) -> Option<AppInfo> {
     })
 }
 
-pub(crate) fn track(root: &Path) -> io::Result<()> {
+pub(crate) fn track(root: &Path, activity: bool) -> io::Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     flag::register(SIGINT, Arc::clone(&stop))?;
     flag::register(SIGTERM, Arc::clone(&stop))?;
@@ -81,11 +81,28 @@ pub(crate) fn track(root: &Path) -> io::Result<()> {
             .and_then(|app| app_info(&app));
         session.activate(active.as_ref(), Local::now())?;
         eprintln!("Recording foreground application time locally. Press Ctrl-C to finish.");
+        let mut sampler = activity.then(crate::input::Sampler::new);
+        if activity {
+            eprintln!(
+                "Recording keyboard and mouse activity counts locally while macOS Input Monitoring is enabled."
+            );
+            if !objc2_core_graphics::CGPreflightListenEventAccess() {
+                objc2_core_graphics::CGRequestListenEventAccess();
+            }
+        }
         let run_loop = NSRunLoop::mainRunLoop();
         run_session(&mut session, &changes, &stop, || {
             autoreleasepool(|_| run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.25)));
-            Local::now()
-        })
+            let now = Local::now();
+            if let Some(sampler) = sampler.as_mut() {
+                sampler.poll(root, now)?;
+            }
+            Ok(now)
+        })?;
+        if let Some(sampler) = sampler.as_mut() {
+            sampler.flush(root)?;
+        }
+        Ok(())
     })();
     // Remove the exact observer returned by the registration above.
     unsafe { center.removeObserver((*token).as_ref()) };
@@ -96,11 +113,11 @@ fn run_session(
     session: &mut Session,
     changes: &mpsc::Receiver<(DateTime<Local>, Option<AppInfo>)>,
     stop: &AtomicBool,
-    mut pump: impl FnMut() -> DateTime<Local>,
+    mut pump: impl FnMut() -> io::Result<DateTime<Local>>,
 ) -> io::Result<()> {
     let mut last_flush = Instant::now();
     loop {
-        let now = pump();
+        let now = pump()?;
         for (at, app) in changes.try_iter() {
             session.activate(app.as_ref(), at)?;
         }
@@ -134,7 +151,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         run_session(&mut session, &changes, &stop, || {
             stop.store(true, Ordering::Relaxed);
-            start + TimeDelta::milliseconds(1600)
+            Ok(start + TimeDelta::milliseconds(1600))
         })
         .unwrap();
         let apps = History::load(root.path())

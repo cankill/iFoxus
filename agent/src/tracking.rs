@@ -13,7 +13,7 @@ pub(crate) struct Session {
     from_ms: i64,
 }
 
-fn directory(path: &Path) -> io::Result<()> {
+pub(crate) fn directory(path: &Path) -> io::Result<()> {
     match fs::create_dir(path) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if !fs::symlink_metadata(path)?.is_dir() {
@@ -25,7 +25,7 @@ fn directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = NamedTempFile::new_in(path.parent().expect("archive bucket"))?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
@@ -40,6 +40,7 @@ impl Session {
         }
         let lock = File::open(root)?;
         lock.try_lock().map_err(io::Error::from)?;
+        crate::input::recover(root)?;
         Ok(Self {
             root: root.to_owned(),
             _lock: lock,

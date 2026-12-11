@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"parental-control/internal/lib/types"
@@ -56,5 +57,27 @@ func TestExportIFocus(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
+		for _, item := range []struct {
+			name   string
+			period types.ActivityPeriod
+			shift  int
+		}{
+			{"activity-empty", types.ActivityHourly, 0}, {"activity-presence", types.ActivityHourly, 1}, {"activity-exact", types.ActivityHourly, 2}, {"activity-buckets", types.ActivityHourly, 26}, {"activity-day", types.ActivityDaily, 0}, {"activity-week", types.ActivityWeekly, 0},
+		} {
+			resp := s.GetActivity(item.period, item.shift)
+			resp.OlderShift, resp.HasOlder, resp.NewerShift, resp.HasNewer = s.ActivityNavigation(item.period, item.shift)
+			msg := renderNoActivity(resp)
+			if seconds, _ := activityMetrics(activityBuckets(resp)); seconds > 0 || len(resp.Presence) > 0 {
+				msg = renderActivityPhoto(bytes.NewReader(nil), resp)
+			}
+			data, err := json.MarshalIndent(msg, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(os.Getenv("IFOCUS_GOLDEN"), item.name+".json"), append(data, '\n'), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
 	})
 }

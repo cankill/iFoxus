@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+mod input;
+#[cfg(target_os = "macos")]
 mod tracking;
 #[cfg(target_os = "macos")]
 mod workspace;
@@ -34,13 +36,35 @@ enum Failure {
 }
 
 impl Telegram {
-    fn call(&self, method: &str, payload: &Value) -> Result<Value, Failure> {
+    fn call(
+        &self,
+        method: &str,
+        payload: &Value,
+        chart_png: Option<&[u8]>,
+    ) -> Result<Value, Failure> {
         loop {
-            let response = self
-                .http
-                .post(format!("{}/{method}", self.endpoint))
-                .send_json(payload)
-                .map_err(|_| Failure::Retry(3))?;
+            let request = self.http.post(format!("{}/{method}", self.endpoint));
+            let response = if let Some(png) = chart_png {
+                use ureq::unversioned::multipart::{Form, Part};
+                let fields: Vec<_> = payload
+                    .as_object()
+                    .expect("Telegram request object")
+                    .iter()
+                    .map(|(key, value)| (key, value.to_string()))
+                    .collect();
+                let mut form = Form::new();
+                for (key, value) in &fields {
+                    form = form.text(key, value);
+                }
+                let photo = Part::bytes(png)
+                    .file_name("activity.png")
+                    .mime_str("image/png")
+                    .expect("PNG MIME type");
+                request.send(form.part("activity.png", photo))
+            } else {
+                request.send_json(payload)
+            }
+            .map_err(|_| Failure::Retry(3))?;
             let status = response.status().as_u16();
             let reply: Reply = response
                 .into_body()
@@ -79,7 +103,7 @@ impl Telegram {
         }
     }
 
-    fn serve(&self, history: &History, admins: &[i64]) -> Result<(), Box<dyn Error>> {
+    fn serve(&self, history: &mut History, admins: &[i64]) -> Result<(), Box<dyn Error>> {
         let mut offset = 0;
         loop {
             let poll = json!({
@@ -87,7 +111,7 @@ impl Telegram {
                 "timeout": 25,
                 "allowed_updates": ["message", "callback_query"]
             });
-            let updates = match self.call("getUpdates", &poll) {
+            let updates = match self.call("getUpdates", &poll, None) {
                 Ok(value) => value,
                 Err(Failure::Retry(secs)) => {
                     thread::sleep(Duration::from_secs(secs));
@@ -97,13 +121,24 @@ impl Telegram {
                     return Err(format!("Telegram rejected getUpdates ({code})").into());
                 }
             };
-            for update in updates.as_array().ok_or("invalid update list")? {
+            let batch = updates.as_array().ok_or("invalid update list")?;
+            if batch
+                .iter()
+                .any(|update| ifocus::authorized(admins, update))
+                && let Err(err) = history.refresh()
+            {
+                eprintln!("Could not refresh report database: {err}");
+                thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+            for update in batch {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
                 match handle(history, admins, Local::now(), update) {
                     Ok(calls) => {
                         for call in calls {
                             loop {
-                                match self.call(call.method, &call.body) {
+                                match self.call(call.method, &call.body, call.chart_png.as_deref())
+                                {
                                     Ok(_) => break,
                                     Err(Failure::Retry(secs)) => {
                                         thread::sleep(Duration::from_secs(secs))
@@ -129,18 +164,25 @@ impl Telegram {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | ifocus track DATABASE_DIRECTORY";
+    let usage =
+        "usage: ifocus reports ARCHIVE_DIRECTORY | ifocus track DATABASE_DIRECTORY [--activity]";
     let mode = args.next().ok_or(usage)?;
     let archive = PathBuf::from(args.next().ok_or(usage)?);
+    let option = args.next();
     if args.next().is_some() {
         return Err(usage.into());
     }
     #[cfg(target_os = "macos")]
     if mode == "track" {
-        workspace::track(&archive)?;
+        let activity = match option.as_deref().and_then(|s| s.to_str()) {
+            None if option.is_none() => false,
+            Some("--activity") => true,
+            _ => return Err(usage.into()),
+        };
+        workspace::track(&archive, activity)?;
         return Ok(());
     }
-    if mode != "reports" {
+    if mode != "reports" || option.is_some() {
         return Err(usage.into());
     }
     let mut settings = HashMap::new();
@@ -167,7 +209,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if admins.iter().any(|id| *id <= 0) {
         return Err("invalid TG_ADMIN_IDS".into());
     }
-    let history = History::load(&archive)?;
+    let mut history = History::load(&archive)?;
     let http = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -178,7 +220,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         http,
         endpoint: format!("https://api.telegram.org/bot{token}"),
     };
-    telegram.serve(&history, &admins)
+    telegram.serve(&mut history, &admins)
 }
 
 #[cfg(test)]
@@ -186,6 +228,97 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn sends_activity_chart_and_edit_fields_as_multipart() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/botTEST", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line);
+            }
+            let mut body = Vec::new();
+            if headers
+                .to_ascii_lowercase()
+                .contains("transfer-encoding: chunked")
+            {
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let size = usize::from_str_radix(line.trim(), 16).unwrap();
+                    if size == 0 {
+                        break;
+                    }
+                    let mut chunk = vec![0; size];
+                    reader.read_exact(&mut chunk).unwrap();
+                    body.extend(chunk);
+                    let mut crlf = [0; 2];
+                    reader.read_exact(&mut crlf).unwrap();
+                }
+            } else {
+                let length = headers
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .unwrap()
+                    .1
+                    .trim()
+                    .parse()
+                    .unwrap();
+                body.resize(length, 0);
+                reader.read_exact(&mut body).unwrap();
+            }
+            let reply = r#"{"ok":true,"result":{}}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            (headers, body)
+        });
+        let telegram = Telegram {
+            http: ureq::agent(),
+            endpoint,
+        };
+        let message = json!({"blocks":[{"type":"photo","photo":{"type":"photo","media":"attach://activity.png"}}]});
+        let png = b"\x89PNG\r\n\x1a\n";
+        assert!(
+            telegram
+                .call(
+                    "editMessageText",
+                    &json!({"chat_id":42,"message_id":7,"rich_message":message}),
+                    Some(png)
+                )
+                .is_ok()
+        );
+        let (headers, body) = server.join().unwrap();
+        assert!(headers.starts_with("POST /botTEST/editMessageText "));
+        assert!(headers.contains("multipart/form-data; boundary="));
+        let text = String::from_utf8_lossy(&body);
+        for field in [
+            "name=\"chat_id\"\r\n\r\n42",
+            "name=\"message_id\"\r\n\r\n7",
+            "name=\"rich_message\"",
+            "name=\"activity.png\"; filename=\"activity.png\"",
+            "image/png",
+            &message.to_string(),
+        ] {
+            assert!(text.contains(field), "{field}");
+        }
+        assert!(body.windows(png.len()).any(|window| window == png));
+    }
 
     #[test]
     fn long_poll_replies_to_an_admin_and_acknowledges_both_updates() {
@@ -243,7 +376,7 @@ mod tests {
                 .into(),
             endpoint,
         };
-        let error = telegram.serve(&History::default(), &[42]).unwrap_err();
+        let error = telegram.serve(&mut History::default(), &[42]).unwrap_err();
         assert!(error.to_string().contains("401"));
         let received = server.join().unwrap();
         for ((request, _), method) in
@@ -257,5 +390,63 @@ mod tests {
         assert_eq!(received[1].1["chat_id"], 42);
         assert!(received[1].1["rich_message"]["blocks"].is_array());
         assert_eq!(received[2].1["offset"], 17);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod live_report_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use std::{fs, io::Write};
+    #[test]
+    fn refresh_replaces_counters_and_activity_while_preserving_domain_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for path in [
+            "2026-11-12T12",
+            "dom/2026-11-12T12",
+            "activity/2026-11-12T12",
+            "apps",
+        ] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        let app = root.join("2026-11-12T12/test.Editor.sdb");
+        fs::write(&app, "1000").unwrap();
+        fs::write(root.join("dom/2026-11-12T12/example.org.sdb"), "100").unwrap();
+        let mut h = History::load(root).unwrap();
+        let now = Local.with_ymd_and_hms(2026, 11, 12, 12, 20, 0).unwrap();
+        for v in [3000, 4000] {
+            let mut f = tempfile::NamedTempFile::new_in(app.parent().unwrap()).unwrap();
+            write!(f, "{v}").unwrap();
+            f.persist(&app).unwrap();
+            fs::write(
+                root.join("activity/2026-11-12T12/05.sdb"),
+                r#"{"both_seconds":2}"#,
+            )
+            .unwrap();
+            fs::write(
+                root.join("apps/test.Editor.sdb"),
+                r#"{"bundle_id":"test.Editor","name":"Editor"}"#,
+            )
+            .unwrap();
+            h.refresh().unwrap();
+            let report = h.report(now, ifocus::Period::Hour, 0).unwrap();
+            assert_eq!(report.apps[0].1, v);
+            assert_eq!(report.sites[0].1, 100);
+            let update = json!({"message":{"chat":{"id":1},"from":{"id":1},"text":"/activity"}});
+            assert!(
+                handle(&h, &[1], now, &update).unwrap()[0]
+                    .chart_png
+                    .is_some()
+            );
+        }
+        fs::remove_file(&app).unwrap();
+        h.refresh().unwrap();
+        assert!(
+            h.report(now, ifocus::Period::Hour, 0)
+                .unwrap()
+                .apps
+                .is_empty()
+        );
     }
 }

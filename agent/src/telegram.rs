@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::io;
 
 pub struct ApiCall {
+    pub chart_png: Option<Vec<u8>>,
     pub method: &'static str,
     pub body: Value,
 }
@@ -105,32 +106,69 @@ fn render(report: Report, period: Period, sites_only: bool) -> Value {
     json!({"blocks":blocks})
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Usage,
+    Sites,
+    Activity,
+}
+
 #[derive(Clone, Copy)]
 struct Query {
     period: Period,
     shift: i64,
-    sites: bool,
+    kind: Kind,
 }
 
 impl Query {
     fn command(name: &str) -> Option<Self> {
         let period = match name {
-            "hourly" | "stats" | "sites" => Period::Hour,
+            "hourly" | "stats" | "sites" | "activity" => Period::Hour,
             "daily" => Period::Day,
             "weekly" => Period::Week,
             _ => return None,
         };
         Some(Self {
             period,
-            sites: name == "sites",
+            kind: match name {
+                "sites" => Kind::Sites,
+                "activity" => Kind::Activity,
+                _ => Kind::Usage,
+            },
             shift: 0,
         })
     }
 
     fn callback(data: &str) -> Option<Self> {
         let (action, payload) = data.split_once('|').unwrap_or((data, ""));
+        if let Some(suffix) = action.strip_prefix("activity-") {
+            let (period, shift) = match suffix {
+                "hourly" => (Period::Hour, 0),
+                "daily" => (Period::Day, 0),
+                "weekly" => (Period::Week, 0),
+                "prev" | "next" => {
+                    let (period, shift) = payload.split_once(':')?;
+                    (
+                        match period {
+                            "0" => Period::Hour,
+                            "1" => Period::Day,
+                            "2" => Period::Week,
+                            _ => return None,
+                        },
+                        shift.parse::<i64>().ok().filter(|s| *s >= 0)?,
+                    )
+                }
+                _ => return None,
+            };
+            return Some(Self {
+                period,
+                shift,
+                kind: Kind::Activity,
+            });
+        }
         if let Some(hub) = action.strip_prefix("hub-") {
-            return Self::command(hub).filter(|_| hub != "stats");
+            return Self::command(hub)
+                .filter(|_| matches!(hub, "hourly" | "daily" | "weekly" | "sites"));
         }
         let (prefix, direction) = action.split_once('-')?;
         if !matches!(direction, "prev" | "next") {
@@ -183,6 +221,13 @@ fn app_info(history: &History, name: &str) -> Value {
     json!({"blocks":[{"type":"heading","size":6,"text":title},{"type":kind,"text":text}]})
 }
 
+pub fn authorized(admins: &[i64], update: &Value) -> bool {
+    let source = update.get("callback_query").unwrap_or(&update["message"]);
+    source["from"]["id"]
+        .as_i64()
+        .is_some_and(|id| admins.contains(&id))
+}
+
 pub fn handle(
     history: &History,
     admins: &[i64],
@@ -190,15 +235,13 @@ pub fn handle(
     update: &Value,
 ) -> io::Result<Vec<ApiCall>> {
     let mut calls = Vec::new();
+    if !authorized(admins, update) {
+        return Ok(calls);
+    }
     let (message, query, edit) = if let Some(callback) = update.get("callback_query") {
-        if !callback["from"]["id"]
-            .as_i64()
-            .is_some_and(|id| admins.contains(&id))
-        {
-            return Ok(calls);
-        }
         if let Some(id) = callback["id"].as_str() {
             calls.push(ApiCall {
+                chart_png: None,
                 method: "answerCallbackQuery",
                 body: json!({"callback_query_id":id}),
             });
@@ -209,15 +252,19 @@ pub fn handle(
         else {
             return Ok(calls);
         };
-        (&callback["message"], Query::callback(data), true)
+        let query = Query::callback(data);
+        if query.is_none()
+            && matches!(
+                data.split('|').next(),
+                Some("activity-next" | "activity-prev")
+            )
+            && let Some(ack) = calls.first_mut()
+        {
+            ack.body["text"] = json!("Invalid activity period");
+        }
+        (&callback["message"], query, true)
     } else {
         let msg = &update["message"];
-        if !msg["from"]["id"]
-            .as_i64()
-            .is_some_and(|id| admins.contains(&id))
-        {
-            return Ok(calls);
-        }
         let Some(text) = msg["text"]
             .as_str()
             .and_then(|s| s.trim().strip_prefix('/'))
@@ -229,6 +276,7 @@ pub fn handle(
         if name == "info" {
             if let Some(chat) = msg["chat"]["id"].as_i64() {
                 calls.push(ApiCall {
+                    chart_png: None,
                     method: "sendRichMessage",
                     body: json!({"chat_id":chat,"rich_message":app_info(history,argument.trim())}),
                 });
@@ -241,12 +289,23 @@ pub fn handle(
         return Ok(calls);
     };
     let Some(q) = query else { return Ok(calls) };
-    let report = match history.report_for(now, q.period, q.shift, q.sites) {
-        Ok(report) => report,
+    let result = if q.kind == Kind::Activity {
+        history
+            .activity
+            .report(now, q.period, q.shift)
+            .and_then(render_activity)
+    } else {
+        let sites = q.kind == Kind::Sites;
+        history
+            .report_for(now, q.period, q.shift, sites)
+            .map(|report| (render(report, q.period, sites), None))
+    };
+    let (rich_message, chart_png) = match result {
+        Ok(result) => result,
         Err(err) if edit && err.kind() == io::ErrorKind::InvalidInput => return Ok(calls),
         Err(err) => return Err(err),
     };
-    let mut body = json!({"chat_id":chat,"rich_message":render(report,q.period,q.sites)});
+    let mut body = json!({"chat_id":chat,"rich_message":rich_message});
     let method = if edit {
         let Some(id) = message["message_id"].as_i64() else {
             return Ok(calls);
@@ -256,6 +315,82 @@ pub fn handle(
     } else {
         "sendRichMessage"
     };
-    calls.push(ApiCall { method, body });
+    calls.push(ApiCall {
+        method,
+        body,
+        chart_png,
+    });
     Ok(calls)
+}
+
+fn activity_duration(mut seconds: u64) -> String {
+    let mut parts = Vec::new();
+    for (size, unit) in [
+        (86400, "day"),
+        (3600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ] {
+        let count = seconds / size;
+        if count > 0 {
+            parts.push(format!(
+                "{count} {unit}{}",
+                if count == 1 { "" } else { "s" }
+            ));
+        }
+        seconds %= size;
+    }
+    parts.join(", ")
+}
+
+fn render_activity(report: crate::activity::Summary) -> io::Result<(Value, Option<Vec<u8>>)> {
+    let (label, id) = match report.period {
+        Period::Hour => ("Hour", 0),
+        Period::Day => ("Day", 1),
+        Period::Week => ("Week", 2),
+    };
+    let mut blocks = vec![buttons(vec![
+        button("Hour", "activity-hourly"),
+        button("Day", "activity-daily"),
+        button("Week", "activity-weekly"),
+    ])];
+    let total = report.buckets.iter().map(|b| b.total()).sum::<u64>();
+    let png = if total == 0 && report.presence.is_empty() {
+        blocks.push(json!({"type":"heading","size":6,"text":format!("{label}: {}",report.title)}));
+        blocks.push(json!({"type":"paragraph","text":"No Activity"}));
+        None
+    } else {
+        let bold = |s: &str| json!({"type":"bold","text":s});
+        let mut caption = vec![json!(format!("{label}: ")), bold(&report.title)];
+        if report.samples == 0 {
+            if total == 0 {
+                caption.push(json!("\nNo Activity"));
+            } else {
+                let rate = if report.peak == 0 {
+                    0.
+                } else {
+                    total as f64 * 100. / report.peak as f64
+                };
+                caption.extend([
+                    json!("\nActivity: "),
+                    bold(&activity_duration(total)),
+                    json!("\nEfficiency: "),
+                    bold(&crate::activity_chart::percent(rate)),
+                    json!(" of record"),
+                ]);
+            }
+        }
+        blocks.push(json!({"type":"photo","photo":{"type":"photo","media":"attach://activity.png"},"caption":{"text":caption}}));
+        Some(crate::activity_chart::png(&report)?)
+    };
+    let mut nav = Vec::new();
+    for (shift, arrow, action) in [(report.older, "‹", "prev"), (report.newer, "›", "next")] {
+        if let Some(shift) = shift {
+            nav.push(button(arrow, &format!("activity-{action}|{id}:{shift}")));
+        }
+    }
+    if !nav.is_empty() {
+        blocks.push(buttons(nav));
+    }
+    Ok((json!({"blocks":blocks}), png))
 }

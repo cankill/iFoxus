@@ -2,7 +2,12 @@ use chrono::{
     DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Timelike,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 type Rows = Vec<(String, u64)>;
@@ -30,6 +35,10 @@ pub struct Report {
 
 #[derive(Default)]
 pub struct History {
+    root: Option<PathBuf>,
+    app_hours: BTreeMap<NaiveDateTime, SystemTime>,
+    dictionary_stamp: Option<SystemTime>,
+    pub(crate) activity: crate::activity::Activity,
     hours: BTreeMap<NaiveDateTime, Hour>,
     apps: BTreeMap<String, AppInfo>,
 }
@@ -113,7 +122,7 @@ pub(crate) fn display_name(id: &str) -> String {
         .collect()
 }
 
-fn parse_hour(key: &str) -> Option<NaiveDateTime> {
+pub(crate) fn parse_hour(key: &str) -> Option<NaiveDateTime> {
     if key.len() != 13 {
         return None;
     }
@@ -138,8 +147,11 @@ enum Source {
 impl History {
     pub fn load(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref();
-        let mut history = Self::default();
-        history.read_hours(root, Source::App)?;
+        let mut history = Self {
+            root: Some(root.to_owned()),
+            ..Default::default()
+        };
+        history.refresh_apps(root)?;
         for (name, source) in [("dom", Source::Domain), ("domctx", Source::Context)] {
             let path = root.join(name);
             match fs::symlink_metadata(&path) {
@@ -149,9 +161,52 @@ impl History {
                 Err(e) => return Err(e),
             }
         }
+        history.activity.refresh(root)?;
+        Ok(history)
+    }
+
+    pub fn refresh(&mut self) -> io::Result<()> {
+        if let Some(root) = self.root.clone() {
+            self.refresh_apps(&root)?;
+            self.activity.refresh(&root)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_apps(&mut self, root: &Path) -> io::Result<()> {
+        let mut stamps = BTreeMap::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let Some(at) = parse_hour(&entry.file_name().to_string_lossy()) else {
+                continue;
+            };
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let stamp = entry.metadata()?.modified()?;
+            stamps.insert(at, stamp);
+            if self.app_hours.get(&at) != Some(&stamp) {
+                let mut updated = Hour::default();
+                Self::read_hour(&entry.path(), Source::App, &mut updated)?;
+                self.hours.entry(at).or_default().apps = updated.apps;
+            }
+        }
+        for key in self.app_hours.keys().filter(|k| !stamps.contains_key(k)) {
+            if let Some(hour) = self.hours.get_mut(key) {
+                hour.apps.clear();
+            }
+        }
+        self.app_hours = stamps;
         let path = root.join("apps");
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => {
+        let stamp = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => Some(meta.modified()?),
+            Ok(_) => None,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        if self.dictionary_stamp != stamp {
+            let mut dictionary = BTreeMap::new();
+            if stamp.is_some() {
                 for record in fs::read_dir(path)? {
                     let record = record?;
                     let path = record.path();
@@ -163,15 +218,14 @@ impl History {
                     if let Some(id) = path.file_stem().and_then(|s| s.to_str())
                         && let Ok(info) = serde_json::from_slice(&fs::read(&path)?)
                     {
-                        history.apps.insert(id.to_owned(), info);
+                        dictionary.insert(id.to_owned(), info);
                     }
                 }
             }
-            Ok(_) => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
+            self.apps = dictionary;
+            self.dictionary_stamp = stamp;
         }
-        Ok(history)
+        Ok(())
     }
 
     pub(crate) fn matching_apps<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a AppInfo> {
@@ -191,40 +245,42 @@ impl History {
                 continue;
             }
             let hour = self.hours.entry(at).or_default();
-            for record in fs::read_dir(entry.path())? {
-                let record = record?;
-                let path = record.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("sdb")
-                    || !record.file_type()?.is_file()
+            Self::read_hour(&entry.path(), source, hour)?;
+        }
+        Ok(())
+    }
+    fn read_hour(dir: &Path, source: Source, hour: &mut Hour) -> io::Result<()> {
+        for record in fs::read_dir(dir)? {
+            let record = record?;
+            let path = record.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("sdb")
+                || !record.file_type()?.is_file()
+            {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let data = fs::read(&path)?;
+            if let Source::Context = source {
+                if let Ok(row) = serde_json::from_slice::<DomainUsage>(&data)
+                    && row.counts()
                 {
-                    continue;
+                    add(&mut hour.sites, &row.domain, row.millis as u64)?
                 }
-                let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let data = fs::read(&path)?;
-                if let Source::Context = source {
-                    if let Ok(row) = serde_json::from_slice::<DomainUsage>(&data)
-                        && row.counts()
-                    {
-                        add(&mut hour.sites, &row.domain, row.millis as u64)?
-                    }
-                    continue;
-                }
-                let Some(ms) = std::str::from_utf8(&data)
-                    .ok()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .filter(|v| *v > 0)
-                else {
-                    continue;
-                };
-                match source {
-                    Source::App if valid_app(name) => {
-                        hour.apps.push((display_name(name), ms as u64))
-                    }
-                    Source::Domain if valid_domain(name) => add(&mut hour.sites, name, ms as u64)?,
-                    _ => (),
-                }
+                continue;
+            }
+            let Some(ms) = std::str::from_utf8(&data)
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|v| *v > 0)
+            else {
+                continue;
+            };
+            match source {
+                Source::App if valid_app(name) => hour.apps.push((display_name(name), ms as u64)),
+                Source::Domain if valid_domain(name) => add(&mut hour.sites, name, ms as u64)?,
+                _ => (),
             }
         }
         Ok(())

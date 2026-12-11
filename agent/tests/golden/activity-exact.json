@@ -1,0 +1,57 @@
+{
+  "blocks": [
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "Hour",
+          "style": "link",
+          "callback_data": "\factivity-hourly"
+        },
+        {
+          "text": "Day",
+          "style": "link",
+          "callback_data": "\factivity-daily"
+        },
+        {
+          "text": "Week",
+          "style": "link",
+          "callback_data": "\factivity-weekly"
+        }
+      ],
+      "align": "center"
+    },
+    {
+      "type": "photo",
+      "photo": {
+        "type": "photo",
+        "media": "attach://activity.png"
+      },
+      "caption": {
+        "text": [
+          "Hour: ",
+          {
+            "type": "bold",
+            "text": "12.11 12:00"
+          }
+        ]
+      }
+    },
+    {
+      "type": "buttons",
+      "buttons": [
+        {
+          "text": "‹",
+          "style": "link",
+          "callback_data": "\factivity-prev|0:26"
+        },
+        {
+          "text": "›",
+          "style": "link",
+          "callback_data": "\factivity-next|0:1"
+        }
+      ],
+      "align": "center"
+    }
+  ]
+}
