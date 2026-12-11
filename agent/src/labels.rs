@@ -91,6 +91,130 @@ fn set(root: &Path, id: &str, label: &str, now: DateTime<Local>) -> io::Result<V
     Ok(event)
 }
 
+fn caption(event: &Value, progress: &str) -> String {
+    let title = if event["review_reason"] == "active-learning" {
+        "Training sample"
+    } else {
+        "Pinch near chin"
+    };
+    let diag = &event["diagnostics"];
+    let (caption, score) = if diag["classifier"].as_str().is_some_and(|s| !s.is_empty()) {
+        ("Model confidence", diag["classifier_probability"].as_f64())
+    } else {
+        ("Geometry score", event["score"].as_f64())
+    };
+    format!(
+        "{title}\n{caption}: {}%\n{progress}",
+        (score.unwrap_or_default() * 100.).round()
+    )
+}
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(path)?.is_dir() =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+pub(crate) fn submit(
+    root: &Path,
+    bot: &crate::Telegram,
+    admins: &[i64],
+    photo: &[u8],
+    score: f64,
+    diagnostics: Value,
+    reason: &str,
+) -> io::Result<()> {
+    use crate::tracking::atomic_write;
+    use ring::digest::{SHA256, digest};
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Err(io::Error::other("choose an existing database directory"));
+    }
+    let dir = root.join("face-touch");
+    private_directory(&dir)?;
+    let images = dir.join("images");
+    private_directory(&images)?;
+    let receipts = dir.join(".ifocus-submissions");
+    private_directory(&receipts)?;
+    // A separate lock allows the bot to save a label during a slow upload.
+    let _outgoing = lock(&receipts)?;
+    let hash = digest(&SHA256, photo);
+    let id: String = hash.as_ref()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let record = dir.join(format!("{id}.json"));
+    let event = {
+        let _guard = lock(&dir)?;
+        recover_locked(&dir)?;
+        match regular(&record) {
+            Ok(value) if value["id"] == id && value["image_file"] == format!("images/{id}.jpg") => {
+                value
+            }
+            Ok(_) => return Err(io::Error::other("conflicting training record")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let value = json!({"id":id,"captured_at":Local::now().to_rfc3339_opts(SecondsFormat::Secs,false),
+                    "score":score,"detector":"pinch-near-chin-v2","image_file":format!("images/{id}.jpg"),
+                    "diagnostics":diagnostics,"review_reason":reason,"label":"pending"});
+                let bytes = serde_json::to_vec_pretty(&value)?;
+                atomic_write(&images.join(format!("{id}.jpg")), photo)?;
+                atomic_write(&images.join(format!("{id}.json")), &bytes)?;
+                atomic_write(&record, &bytes)?;
+                value
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    if event["label"] != "pending" {
+        return Ok(());
+    }
+    let progress = label_progress(root)?;
+    let caption = format!(
+        "{}\nIs this a hair-plucking pose?",
+        caption(&event, &progress)
+    );
+    let button = |text, label| json!({"text":text,"style":"link","callback_data":format!("\u{c}face-touch-label|{id}:{label}")});
+    let rich = json!({"blocks":[{"type":"photo","photo":{"type":"photo","media":"attach://gesture.jpg"},"caption":{"text":caption}},
+            {"type":"buttons","align":"center","buttons":[button("👍","watch"),button("👎","ignore")]}]});
+    let receipt = receipts.join(format!("{id}.json"));
+    let mut sent: Vec<i64> = match regular(&receipt) {
+        Ok(value) => serde_json::from_value(value)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let mut failed = false;
+    for &admin in admins {
+        if sent.contains(&admin) {
+            continue;
+        }
+        let request = json!({"chat_id":admin,"rich_message":rich});
+        match bot.upload(
+            "sendRichMessage",
+            &request,
+            Some(("gesture.jpg", "image/jpeg", photo)),
+        ) {
+            Ok(_) => {
+                sent.push(admin);
+                atomic_write(&receipt, &serde_json::to_vec(&sent)?)?;
+            }
+            Err(_) => {
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        return Err(io::Error::other(
+            "some training notifications failed; rerun the same submission to retry",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn handle(root: &Path, admins: &[i64], update: &Value) -> Option<Vec<ApiCall>> {
     let cb = &update["callback_query"];
     let data = cb["data"].as_str()?;
@@ -156,21 +280,7 @@ pub(crate) fn handle(root: &Path, admins: &[i64], update: &Value) -> Option<Vec<
     };
     let mut calls = vec![answer(text, false)];
     if let (Some(chat), Some(message)) = (msg["chat"]["id"].as_i64(), msg["message_id"].as_i64()) {
-        let title = if event["review_reason"] == "active-learning" {
-            "Training sample"
-        } else {
-            "Pinch near chin"
-        };
-        let diag = &event["diagnostics"];
-        let (caption, score) = if diag["classifier"].as_str().is_some_and(|s| !s.is_empty()) {
-            ("Model confidence", diag["classifier_probability"].as_f64())
-        } else {
-            ("Geometry score", event["score"].as_f64())
-        };
-        let caption = format!(
-            "{title}\n{caption}: {}%\n{progress}",
-            (score.unwrap_or_default() * 100.).round()
-        );
+        let caption = caption(&event, &progress);
         let rich = json!({"blocks":[{"type":"photo","photo":{"type":"photo","media":file},"caption":{"text":caption}},{"type":"buttons","align":"right","buttons":[{"text":icon,"disabled":{}}]}]});
         calls.push(ApiCall {
             method: "editMessageText",

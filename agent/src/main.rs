@@ -79,9 +79,22 @@ impl Telegram {
         payload: &Value,
         chart_png: Option<&[u8]>,
     ) -> Result<Value, Failure> {
+        self.upload(
+            method,
+            payload,
+            chart_png.map(|data| ("activity.png", "image/png", data)),
+        )
+    }
+
+    fn upload(
+        &self,
+        method: &str,
+        payload: &Value,
+        attachment: Option<(&str, &str, &[u8])>,
+    ) -> Result<Value, Failure> {
         loop {
             let request = self.http.post(format!("{}/{method}", self.endpoint));
-            let response = if let Some(png) = chart_png {
+            let response = if let Some((name, mime, bytes)) = attachment {
                 use ureq::unversioned::multipart::{Form, Part};
                 let fields: Vec<_> = payload
                     .as_object()
@@ -93,11 +106,11 @@ impl Telegram {
                 for (key, value) in &fields {
                     form = form.text(key, value);
                 }
-                let photo = Part::bytes(png)
-                    .file_name("activity.png")
-                    .mime_str("image/png")
-                    .expect("PNG MIME type");
-                request.send(form.part("activity.png", photo))
+                let photo = Part::bytes(bytes)
+                    .file_name(name)
+                    .mime_str(mime)
+                    .expect("application-supplied MIME type");
+                request.send(form.part(name, photo))
             } else {
                 request.send_json(payload)
             }
@@ -253,6 +266,49 @@ impl Telegram {
     }
 }
 
+fn load_settings() -> Result<HashMap<String, String>, Box<dyn Error>> {
+    let mut settings = HashMap::new();
+    if let Some(path) = env::var_os("IFOCUS_ENV").or_else(|| env::var_os("PARENTAL_CONTROL_ENV")) {
+        for entry in dotenvy::from_path_iter(path).map_err(|_| "cannot open environment file")? {
+            let (key, value) = entry.map_err(|_| "invalid environment file")?;
+            settings.insert(key, value);
+        }
+    }
+    Ok(settings)
+}
+
+fn bot_config(
+    setting: impl Fn(&str) -> Option<String>,
+) -> Result<(Telegram, Vec<i64>), Box<dyn Error>> {
+    let token = setting("TG_BOT_TOKEN").ok_or("TG_BOT_TOKEN is required")?;
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+    {
+        return Err("invalid TG_BOT_TOKEN".into());
+    }
+    let admins = setting("TG_ADMIN_IDS")
+        .ok_or("TG_ADMIN_IDS is required")?
+        .split(',')
+        .map(|v| v.trim().parse::<i64>())
+        .collect::<Result<Vec<_>, _>>()?;
+    if admins.iter().any(|id| *id <= 0) {
+        return Err("invalid TG_ADMIN_IDS".into());
+    }
+    let http = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(40)))
+        .build()
+        .into();
+    let telegram = Telegram {
+        http,
+        endpoint: format!("https://api.telegram.org/bot{token}"),
+    };
+    Ok((telegram, admins))
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | session DATABASE_DIRECTORY sites|presence|camera-presence|both | gestures COMPILED_MODEL | helper-status";
@@ -318,13 +374,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         return Err(usage.into());
     }
-    let mut settings = HashMap::new();
-    if let Some(path) = env::var_os("IFOCUS_ENV").or_else(|| env::var_os("PARENTAL_CONTROL_ENV")) {
-        for entry in dotenvy::from_path_iter(path).map_err(|_| "cannot open environment file")? {
-            let (key, value) = entry.map_err(|_| "invalid environment file")?;
-            settings.insert(key, value);
-        }
-    }
+    let settings = load_settings()?;
     let setting = |name: &str| env::var(name).ok().or_else(|| settings.get(name).cloned());
     #[cfg(target_os = "macos")]
     if mode == "gestures" {
@@ -338,32 +388,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .ok_or("usage: ifocus session DATABASE sites|presence|camera-presence|both")?;
         return Ok(session::run(&archive, choice, setting)?);
     }
-    let token = setting("TG_BOT_TOKEN").ok_or("TG_BOT_TOKEN is required")?;
-    if token.is_empty()
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
-    {
-        return Err("invalid TG_BOT_TOKEN".into());
-    }
-    let admins = setting("TG_ADMIN_IDS")
-        .ok_or("TG_ADMIN_IDS is required")?
-        .split(',')
-        .map(|v| v.trim().parse::<i64>())
-        .collect::<Result<Vec<_>, _>>()?;
-    if admins.iter().any(|id| *id <= 0) {
-        return Err("invalid TG_ADMIN_IDS".into());
-    }
-    let http = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(40)))
-        .build()
-        .into();
-    let telegram = Telegram {
-        http,
-        endpoint: format!("https://api.telegram.org/bot{token}"),
-    };
+    let (telegram, admins) = bot_config(setting)?;
     let schedule = (mode == "agent").then(|| ifocus::PresenceSchedule::new(&archive, setting));
     #[cfg(target_os = "macos")]
     if let Some(schedule) = schedule {
@@ -449,8 +474,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
-    #[test]
-    fn sends_activity_chart_and_edit_fields_as_multipart() {
+    fn capture_upload() -> (Telegram, thread::JoinHandle<(String, Vec<u8>)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/botTEST", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
@@ -512,6 +536,74 @@ mod tests {
             http: ureq::agent(),
             endpoint,
         };
+        (telegram, server)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn selected_gesture_reaches_telegram_and_relabeling_updates_the_training_pair() {
+        let db = tempfile::tempdir().unwrap();
+        let (bot, http) = capture_upload();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/pinch.jpg");
+        let output = db.path().join("selected.jpg");
+        ifocus_vision::training_jpeg(&source, &output).unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        let frame = ifocus_vision::ChinDetector::default()
+            .analyze(&output, None)
+            .unwrap();
+        let score = frame.pinch.unwrap().score;
+        let submit = || {
+            labels::submit(
+                db.path(),
+                &bot,
+                &[42],
+                &bytes,
+                score,
+                json!({}),
+                "model-alert",
+            )
+        };
+        submit().unwrap();
+        let (headers, body) = http.join().unwrap();
+        assert!(headers.starts_with("POST /botTEST/sendRichMessage"));
+        assert!(body.windows(bytes.len()).any(|p| p == bytes));
+        let dataset = db.path().join("face-touch");
+        let record = std::fs::read_dir(&dataset)
+            .unwrap()
+            .flatten()
+            .map(|f| f.path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+            .unwrap();
+        let id = record.file_stem().unwrap().to_str().unwrap();
+        let wire = String::from_utf8_lossy(&body);
+        for label in ["watch", "ignore"] {
+            assert!(wire.contains(&format!("face-touch-label|{id}:{label}")));
+        }
+        submit().unwrap(); // The server is closed. A second request would fail.
+        let click = |user| json!({"callback_query":{"id":"q","from":{"id":user},"data":format!("\u{c}face-touch-label|{id}:watch"),"message":{"message_id":1,"chat":{"id":42},"photo":[{"file_id":"test"}]}}});
+        assert!(
+            labels::handle(db.path(), &[42], &click(99))
+                .unwrap()
+                .is_empty()
+        );
+        let calls = labels::handle(db.path(), &[42], &click(42)).unwrap();
+        assert_eq!(calls[0].method, "answerCallbackQuery");
+        let event = std::fs::read(&record).unwrap();
+        let metadata: Value = serde_json::from_slice(&event).unwrap();
+        assert_eq!(metadata["label"], "watch");
+        assert_eq!(
+            std::fs::read(dataset.join(metadata["image_file"].as_str().unwrap())).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            std::fs::read(dataset.join("images").join(format!("{id}.json"))).unwrap(),
+            event
+        );
+    }
+
+    #[test]
+    fn sends_activity_chart_and_edit_fields_as_multipart() {
+        let (telegram, server) = capture_upload();
         let message = json!({"blocks":[{"type":"photo","photo":{"type":"photo","media":"attach://activity.png"}}]});
         let png = b"\x89PNG\r\n\x1a\n";
         assert!(

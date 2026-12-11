@@ -141,6 +141,29 @@ fn presence_in_frame(handler: &VNImageRequestHandler) -> Result<Presence, String
     })
 }
 
+/// Write frame zero of a selected training image as a JPEG without source-file metadata.
+pub fn training_jpeg(input: &Path, destination: &Path) -> Result<(), String> {
+    use objc2_core_foundation::CFString;
+    use objc2_image_io::CGImageDestination;
+    let input = CFURL::from_file_path(input).ok_or("invalid training image path")?;
+    let destination = CFURL::from_file_path(destination).ok_or("invalid output path")?;
+    unsafe {
+        let source =
+            CGImageSource::with_url(&input, None).ok_or("could not read training image")?;
+        let image = source
+            .image_at_index(0, None)
+            .ok_or("could not decode training image")?;
+        let jpeg =
+            CGImageDestination::with_url(&destination, &CFString::from_str("public.jpeg"), 1, None)
+                .ok_or("could not create training JPEG")?;
+        jpeg.add_image(&image, None);
+        if !jpeg.finalize() {
+            return Err("could not finish training JPEG".into());
+        }
+    }
+    Ok(())
+}
+
 fn image_handler(path: &Path) -> Result<Retained<VNImageRequestHandler>, String> {
     let url = CFURL::from_file_path(path).ok_or("invalid image path")?;
     // Decode frame zero to a CGImage with ImageIO's default options, as in the Go detector.
