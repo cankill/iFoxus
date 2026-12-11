@@ -36,11 +36,13 @@ if [[ -n "${IFOCUS_SIGNING_KEYCHAIN:-}" ]]; then keychain_args=(--keychain "$IFO
 for binary in ifocus ifocusd; do
     install -m 0755 "$IFOCUS_BIN_DIR/$binary" "$payload/$binary"
     lipo "$payload/$binary" -verify_arch arm64
+    entitlements=()
+    if [[ "$binary" == ifocus ]]; then entitlements=(--entitlements "$project/packaging/agent.entitlements"); fi
     if [[ -n "$IFOCUS_APP_IDENTITY" ]]; then
         codesign --force --options runtime --timestamp --identifier "com.simplemoves.$binary" \
-            ${keychain_args[@]+"${keychain_args[@]}"} --sign "$IFOCUS_APP_IDENTITY" "$payload/$binary"
+            ${entitlements[@]+"${entitlements[@]}"} ${keychain_args[@]+"${keychain_args[@]}"} --sign "$IFOCUS_APP_IDENTITY" "$payload/$binary"
     else
-        codesign --force --identifier "com.simplemoves.$binary" --sign - "$payload/$binary"
+        codesign --force --identifier "com.simplemoves.$binary" ${entitlements[@]+"${entitlements[@]}"} --sign - "$payload/$binary"
     fi
     codesign --verify --strict "$payload/$binary"
     plist="com.simplemoves.$binary.plist"

@@ -80,3 +80,84 @@ fn presence_counts_an_empty_frame_and_a_generated_portrait() {
     assert!(portrait.present());
     assert!(ifocus_vision::analyze_presence(&fixtures.join("missing.png")).is_err());
 }
+
+#[test]
+fn camera_samples_match_positive_and_negative_file_decisions() {
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_image::{CIContext, CIImage};
+    use objc2_core_media::*;
+    use objc2_core_ml::MLModel;
+    use objc2_core_video::{CVPixelBufferCreate, kCVPixelFormatType_32BGRA};
+    use objc2_foundation::NSURL;
+    use std::ptr::{NonNull, null, null_mut};
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let source = NSURL::from_file_path(fixtures.join("SyntheticTint.mlmodel")).unwrap();
+    #[allow(deprecated)]
+    let model = unsafe { MLModel::compileModelAtURL_error(&source) }
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    let mut detector = ChinDetector::default();
+    detector.load_model(&model).unwrap();
+    for file in ["pinch.jpg", "cool-pinch.jpg", "blank.png"] {
+        let path = fixtures.join(file);
+        let from_file = detector.analyze(&path, Some(&model)).unwrap();
+        // Create-rule results are adopted exactly once. The sample retains its backing buffer.
+        let sample = unsafe {
+            let image =
+                CIImage::imageWithContentsOfURL(&NSURL::from_file_path(&path).unwrap()).unwrap();
+            let size = image.extent().size;
+            let mut pixels = null_mut();
+            assert_eq!(
+                CVPixelBufferCreate(
+                    None,
+                    size.width as _,
+                    size.height as _,
+                    kCVPixelFormatType_32BGRA,
+                    None,
+                    NonNull::from(&mut pixels)
+                ),
+                0
+            );
+            let pixels = CFRetained::from_raw(NonNull::new(pixels).unwrap());
+            CIContext::contextWithOptions(None).render_toCVPixelBuffer(&image, &pixels);
+            let mut format = null();
+            assert_eq!(
+                CMVideoFormatDescriptionCreateForImageBuffer(
+                    None,
+                    &pixels,
+                    NonNull::from(&mut format)
+                ),
+                0
+            );
+            let format = CFRetained::from_raw(NonNull::new(format.cast_mut()).unwrap());
+            let mut timing = kCMTimingInfoInvalid;
+            timing.presentationTimeStamp = kCMTimeZero;
+            let mut sample = null_mut();
+            assert_eq!(
+                CMSampleBuffer::create_ready_with_image_buffer(
+                    None,
+                    &pixels,
+                    &format,
+                    NonNull::from(&mut timing),
+                    NonNull::from(&mut sample)
+                ),
+                0
+            );
+            CFRetained::from_raw(NonNull::new(sample).unwrap())
+        };
+        let from_camera = detector.analyze_sample(&sample, &model).unwrap();
+        assert_eq!(
+            (from_camera.faces, from_camera.hands),
+            (from_file.faces, from_file.hands),
+            "{file}"
+        );
+        assert_eq!(
+            from_camera.meets_thresholds(0.60, Some(0.80)),
+            from_file.meets_thresholds(0.60, Some(0.80)),
+            "{file}"
+        );
+    }
+    drop(detector);
+    std::fs::remove_dir_all(model).unwrap();
+}

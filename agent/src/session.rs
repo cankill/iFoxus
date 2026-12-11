@@ -208,7 +208,7 @@ fn graphical_login() -> bool {
     status == 0 && flags & 0x0010 != 0 && flags & 0x1000 == 0
 }
 
-fn local_terminal() -> bool {
+pub(crate) fn local_terminal() -> bool {
     graphical_login() && io::stdin().is_terminal() && io::stdout().is_terminal() &&
     std::env::var_os("SSH_CONNECTION").is_none() && std::env::var_os("SSH_TTY").is_none() &&
     // Read-only checks of the foreground process group and console owner.

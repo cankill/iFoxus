@@ -62,8 +62,14 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dy
 
 fn review(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
     use ifocus_vision::review::{Reason, Thresholds};
-    let usage = "usage: ifocus detect review COMPILED_MODEL|- FRAME FRAME [FRAME ...]";
+    let usage = "usage: ifocus detect review [--signal] COMPILED_MODEL|- FRAME FRAME [FRAME ...]";
     let model = args.next().ok_or(usage)?;
+    let signal = model == "--signal";
+    let model = if signal {
+        args.next().ok_or(usage)?
+    } else {
+        model
+    };
     let model = (model != "-").then(|| PathBuf::from(model));
     let mut detector = ChinDetector::default();
     let mut scores = Vec::new();
@@ -85,7 +91,20 @@ fn review(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>
         percent("FACE_TOUCH_MODEL_THRESHOLD_PERCENT", 80),
         percent("FACE_TOUCH_ACTIVE_LEARNING_MIN_PERCENT", 40),
     );
-    let selected=policy.select(&scores,model.is_some()).map(|c|json!({"frame":c.frame,"review_reason":match c.reason { Reason::Alert => "model-alert", Reason::ActiveLearning => "active-learning" }}));
-    println!("{}", json!({"candidate":selected}));
+    let candidate = policy.select(&scores, model.is_some());
+    if signal && model.is_some() && candidate.is_some_and(|c| c.reason == Reason::Alert) {
+        let mtm = objc2_foundation::MainThreadMarker::new()
+            .ok_or("gesture signal requires the main thread")?;
+        objc2_app_kit::NSApplication::sharedApplication(mtm);
+        crate::overlay::show(mtm)?;
+    }
+    let selected = candidate.map(|c| {
+        let reason = match c.reason {
+            Reason::Alert => "model-alert",
+            Reason::ActiveLearning => "active-learning",
+        };
+        json!({"frame": c.frame, "review_reason": reason})
+    });
+    println!("{}", json!({"candidate": selected}));
     Ok(())
 }

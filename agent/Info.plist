@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.simplemoves.ifocus</string>
+  <key>CFBundleName</key><string>iFocus</string>
+  <key>NSCameraUsageDescription</key><string>iFocus uses the camera during your local gesture session to show a reminder when your hand is at your chin.</string>
+</dict></plist>

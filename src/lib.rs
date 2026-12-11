@@ -144,11 +144,36 @@ fn image_handler(path: &Path) -> Result<Retained<VNImageRequestHandler>, String>
 impl ChinDetector {
     pub fn analyze(&mut self, path: &Path, model: Option<&Path>) -> Result<Detection, String> {
         let model = model.filter(|p| !p.as_os_str().is_empty());
-        autoreleasepool(|_| self.analyze_frame(path, model))
+        autoreleasepool(|_| self.analyze_frame(image_handler(path)?.as_ref(), model))
     }
 
-    fn analyze_frame(&mut self, path: &Path, model: Option<&Path>) -> Result<Detection, String> {
-        let handler = image_handler(path)?;
+    pub fn load_model(&mut self, path: &Path) -> Result<(), String> {
+        self.classifier(path).map(|_| ())
+    }
+
+    /// Analyze a borrowed camera sample before AVFoundation recycles its buffer.
+    pub fn analyze_sample(
+        &mut self,
+        sample: &objc2_core_media::CMSampleBuffer,
+        model: &Path,
+    ) -> Result<Detection, String> {
+        autoreleasepool(|_| {
+            let handler = unsafe {
+                VNImageRequestHandler::initWithCMSampleBuffer_options(
+                    VNImageRequestHandler::alloc(),
+                    sample,
+                    &NSDictionary::new(),
+                )
+            };
+            self.analyze_frame(&handler, Some(model))
+        })
+    }
+
+    fn analyze_frame(
+        &mut self,
+        handler: &VNImageRequestHandler,
+        model: Option<&Path>,
+    ) -> Result<Detection, String> {
         let faces = unsafe { VNDetectFaceLandmarksRequest::new() };
         let hands = unsafe { VNDetectHumanHandPoseRequest::new() };
         unsafe { hands.setMaximumHandCount(2) };
@@ -170,7 +195,7 @@ impl ChinDetector {
         }
         if let (Some(pinch), Some(path)) = (&result.pinch, model) {
             let classifier = self.classifier(path)?;
-            result.watch_probability = Some(classify(&handler, classifier, pinch.region)?);
+            result.watch_probability = Some(classify(handler, classifier, pinch.region)?);
         }
         Ok(result)
     }

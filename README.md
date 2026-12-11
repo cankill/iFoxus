@@ -6,6 +6,8 @@ The installed binary also accepts `ifocus detect presence IMAGE` and `ifocus det
 
 `ifocus detect review COMPILED_MODEL FRAME FRAME [FRAME ...]` selects a candidate from local frames. Pass `-` for geometry-only evaluation. It requires two frames above threshold, returns the zero-based index of the best qualifying frame, and distinguishes alerts from active-learning samples. The three threshold settings use the Go environment names `FACE_TOUCH_THRESHOLD_PERCENT`, `FACE_TOUCH_MODEL_THRESHOLD_PERCENT` and `FACE_TOUCH_ACTIVE_LEARNING_MIN_PERCENT`.
 
+For on-device reminders, run `ifocus gestures /path/to/ChinPinchClassifier.mlmodelc` from Terminal in the Mac user's graphical session. The Mac requests Camera access on first use. Each check analyzes three samples from the video camera in memory and releases the camera between checks. When two samples confirm a model alert, an orange border and “Рука у подбородка” pulse on the display containing the pointer. The interval and visual cooldown default to 10 and 20 seconds. The command reads the Go `FACE_TOUCH_*` settings from the environment or `IFOCUS_ENV`. Ctrl-C ends the session. This mode stores no images and sends no Telegram messages. To exercise the same cue using selected files, run `ifocus detect review --signal MODEL FRAME FRAME`.
+
 ## Compatibility baseline
 
 Compare on the same Mac and macOS version with Go commit `7701f25` of `cankill/parental-control`, using identical images and model. Counts, pose mode and threshold decisions must match exactly. The absolute tolerance is 0.000001 for normalized geometry and pose scores, and 0.0001 for the classifier probability. These tolerances are for comparing numeric results. Runtime threshold decisions use the original scores.

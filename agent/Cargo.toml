@@ -20,8 +20,11 @@ ifocus-vision = { path = ".." }
 ring = "0.17"
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
 block2 = "0.6"
+dispatch2 = "0.3"
+objc2-core-media = "0.3"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVMediaFormat", "block2", "dispatch2", "objc2-core-media"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "NSApplication", "NSEvent", "NSScreen", "NSPanel", "NSGraphics", "NSBox", "NSColor", "NSFont", "NSControl", "NSCell", "NSResponder", "objc2-core-foundation", "NSTextField", "NSText", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", features = ["block2"] }
 signal-hook = "0.3"
 
