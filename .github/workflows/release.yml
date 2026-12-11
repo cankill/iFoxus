@@ -27,6 +27,9 @@ jobs:
           packaging/verify-dmg.sh "$image"
           (cd target/dist && shasum -a 256 -c iFocus-0.1.0-macos-arm64.dmg.sha256)
 
+      - name: Exercise managed release signing with a disposable publisher
+        run: packaging/test-signing.sh target/test-signing
+
   release:
     if: github.ref_type == 'tag'
     needs: verify
