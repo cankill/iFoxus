@@ -29,7 +29,19 @@ pub struct Report {
 }
 
 #[derive(Default)]
-pub struct History(BTreeMap<NaiveDateTime, Hour>);
+pub struct History {
+    hours: BTreeMap<NaiveDateTime, Hour>,
+    apps: BTreeMap<String, AppInfo>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct AppInfo {
+    pub bundle_id: String,
+    pub name: String,
+    pub version: String,
+    pub path: String,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -82,18 +94,21 @@ impl DomainUsage {
     }
 }
 
-fn display_name(id: &str) -> String {
+pub(crate) fn display_name(id: &str) -> String {
     let name = id.rsplit('.').next().unwrap_or(id);
     name.split_word_bounds()
         .map(|part| {
-            let mut chars = part.chars();
-            let Some(first) = chars.next() else {
-                return String::new();
-            };
-            first
-                .to_uppercase()
-                .chain(chars.flat_map(char::to_lowercase))
-                .collect::<String>()
+            let mut title = String::new();
+            let mut seen_cased = false;
+            for ch in part.chars() {
+                if !seen_cased && (ch.is_lowercase() || ch.is_uppercase()) {
+                    title.extend(ch.to_uppercase());
+                    seen_cased = true;
+                } else {
+                    title.extend(ch.to_lowercase());
+                }
+            }
+            title
         })
         .collect()
 }
@@ -134,7 +149,36 @@ impl History {
                 Err(e) => return Err(e),
             }
         }
+        let path = root.join("apps");
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                for record in fs::read_dir(path)? {
+                    let record = record?;
+                    let path = record.path();
+                    if !record.file_type()?.is_file()
+                        || path.extension().is_none_or(|ext| ext != "sdb")
+                    {
+                        continue;
+                    }
+                    if let Some(id) = path.file_stem().and_then(|s| s.to_str())
+                        && let Ok(info) = serde_json::from_slice(&fs::read(&path)?)
+                    {
+                        history.apps.insert(id.to_owned(), info);
+                    }
+                }
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
         Ok(history)
+    }
+
+    pub(crate) fn matching_apps<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a AppInfo> {
+        let name = name.to_lowercase();
+        self.apps
+            .iter()
+            .filter_map(move |(id, info)| (display_name(id).to_lowercase() == name).then_some(info))
     }
 
     fn read_hours(&mut self, dir: &Path, source: Source) -> io::Result<()> {
@@ -146,7 +190,7 @@ impl History {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
-            let hour = self.0.entry(at).or_default();
+            let hour = self.hours.entry(at).or_default();
             for record in fs::read_dir(entry.path())? {
                 let record = record?;
                 let path = record.path();
@@ -243,7 +287,7 @@ impl History {
         };
         let mut apps = BTreeMap::new();
         let mut sites = BTreeMap::new();
-        for (at, hour) in &self.0 {
+        for (at, hour) in &self.hours {
             if (sites_only || hour.apps.is_empty()) && hour.sites.is_empty() {
                 continue;
             }
@@ -259,7 +303,7 @@ impl History {
                     (week_start - monday(at.date()).ok_or_else(unavailable)?).num_days() / 7
                 }
             };
-            if offset >= 0 {
+            if offset >= 0 && (period != Period::Day || offset <= 370) {
                 if offset > shift {
                     report.older = Some(report.older.map_or(offset, |n| n.min(offset)))
                 }

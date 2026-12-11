@@ -79,3 +79,81 @@ fn unauthorised_updates_cannot_read_the_archive() {
         );
     }
 }
+
+#[test]
+fn info_looks_up_archive_metadata_by_stats_display_name() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/archive");
+    let history = History::load(root).unwrap();
+    let now = Local::now();
+    for (input, title, kind, text) in [
+        (
+            "/info",
+            "Usage",
+            "paragraph",
+            "/info <app name from /stats>",
+        ),
+        (
+            "/info@ArchiveBot eDiTor",
+            "Application info",
+            "pre",
+            "Editor\n  bundle: com.example.editor\n  name:   Example Editor\n  ver:    2.0\n  path:   /Applications/Example Editor.app\n\nEditor\n  bundle: net.other.editor\n",
+        ),
+        (
+            "/info 1password",
+            "Application info",
+            "pre",
+            "1Password\n  bundle: com.example.1password\n",
+        ),
+        (
+            "/info Unknown",
+            "Application info",
+            "pre",
+            "No info for \"Unknown\" yet (tracked apps only).",
+        ),
+    ] {
+        let result = handle(&history, &[19], now, &command(19, input)).unwrap();
+        assert_eq!(result.len(), 1, "{input}");
+        assert_eq!(
+            result[0].body,
+            json!({"chat_id":19,"rich_message":{"blocks":[
+                {"type":"heading","size":6,"text":title},{"type":kind,"text":text}
+            ]}})
+        );
+        assert!(
+            handle(&history, &[19], now, &command(2, input))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn daily_arrows_cover_370_days_and_old_callbacks_still_open() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/archive");
+    let history = History::load(root).unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
+    let now = Local
+        .from_local_datetime(
+            &(today + chrono::Days::new(370))
+                .and_hms_opt(14, 0, 0)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        history.report(now, Period::Day, 0).unwrap().older,
+        Some(370)
+    );
+    let last = history.report(now, Period::Day, 370).unwrap();
+    assert_eq!(last.older, None);
+    let beyond = history.report(now, Period::Day, 371).unwrap();
+    assert_eq!(beyond.newer, Some(370));
+    assert_eq!(beyond.apps[0].0, "Browser");
+}
+
+#[test]
+fn unrepresentable_navigation_is_acknowledged() {
+    let update = callback(19, "\u{c}week-prev|9223372036854775807");
+    let calls = handle(&History::default(), &[19], Local::now(), &update).unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "answerCallbackQuery");
+}

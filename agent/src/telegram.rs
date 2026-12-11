@@ -112,19 +112,75 @@ struct Query {
     sites: bool,
 }
 
-fn query(action: &str, shift: i64) -> Option<Query> {
-    let (period, sites) = match action {
-        "hourly" | "stats" | "hub-hourly" | "stat-prev" | "stat-next" => (Period::Hour, false),
-        "daily" | "hub-daily" | "day-prev" | "day-next" => (Period::Day, false),
-        "weekly" | "hub-weekly" | "week-prev" | "week-next" => (Period::Week, false),
-        "sites" | "hub-sites" | "sites-prev" | "sites-next" => (Period::Hour, true),
-        _ => return None,
+impl Query {
+    fn command(name: &str) -> Option<Self> {
+        let period = match name {
+            "hourly" | "stats" | "sites" => Period::Hour,
+            "daily" => Period::Day,
+            "weekly" => Period::Week,
+            _ => return None,
+        };
+        Some(Self {
+            period,
+            sites: name == "sites",
+            shift: 0,
+        })
+    }
+
+    fn callback(data: &str) -> Option<Self> {
+        let (action, payload) = data.split_once('|').unwrap_or((data, ""));
+        if let Some(hub) = action.strip_prefix("hub-") {
+            return Self::command(hub).filter(|_| hub != "stats");
+        }
+        let (prefix, direction) = action.split_once('-')?;
+        if !matches!(direction, "prev" | "next") {
+            return None;
+        }
+        let mut query = Self::command(match prefix {
+            "stat" => "hourly",
+            "day" => "daily",
+            "week" => "weekly",
+            "sites" => "sites",
+            _ => return None,
+        })?;
+        query.shift = payload.parse::<i64>().unwrap_or(0).max(0);
+        Some(query)
+    }
+}
+
+fn app_info(history: &History, name: &str) -> Value {
+    use crate::history::display_name;
+    use std::fmt::Write;
+    let (title, kind, text) = if name.is_empty() {
+        (
+            "Usage",
+            "paragraph",
+            "/info <app name from /stats>".to_owned(),
+        )
+    } else {
+        let mut text = String::new();
+        for info in history.matching_apps(name) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            writeln!(&mut text, "{}", display_name(&info.bundle_id)).unwrap();
+            writeln!(&mut text, "  bundle: {}", info.bundle_id).unwrap();
+            for (label, value) in [
+                ("name:", &info.name),
+                ("ver:", &info.version),
+                ("path:", &info.path),
+            ] {
+                if !value.is_empty() {
+                    writeln!(&mut text, "  {label:<7} {value}").unwrap();
+                }
+            }
+        }
+        if text.is_empty() {
+            text = format!("No info for {name:?} yet (tracked apps only).");
+        }
+        ("Application info", "pre", text)
     };
-    Some(Query {
-        period,
-        shift,
-        sites,
-    })
+    json!({"blocks":[{"type":"heading","size":6,"text":title},{"type":kind,"text":text}]})
 }
 
 pub fn handle(
@@ -153,30 +209,7 @@ pub fn handle(
         else {
             return Ok(calls);
         };
-        let (action, payload) = data.split_once('|').unwrap_or((data, ""));
-        if !matches!(
-            action,
-            "hub-hourly"
-                | "hub-daily"
-                | "hub-weekly"
-                | "hub-sites"
-                | "stat-prev"
-                | "stat-next"
-                | "day-prev"
-                | "day-next"
-                | "week-prev"
-                | "week-next"
-                | "sites-prev"
-                | "sites-next"
-        ) {
-            return Ok(calls);
-        }
-        let shift = if action.starts_with("hub-") {
-            0
-        } else {
-            payload.parse::<i64>().unwrap_or(0).max(0)
-        };
-        (&callback["message"], query(action, shift), true)
+        (&callback["message"], Query::callback(data), true)
     } else {
         let msg = &update["message"];
         if !msg["from"]["id"]
@@ -185,27 +218,34 @@ pub fn handle(
         {
             return Ok(calls);
         }
-        let Some(name) = msg["text"]
+        let Some(text) = msg["text"]
             .as_str()
-            .and_then(|s| s.split_whitespace().next())
-            .and_then(|s| s.strip_prefix('/'))
+            .and_then(|s| s.trim().strip_prefix('/'))
         else {
             return Ok(calls);
         };
-        let name = name.split('@').next().unwrap_or("").to_lowercase();
-        if !matches!(
-            name.as_str(),
-            "hourly" | "stats" | "daily" | "weekly" | "sites"
-        ) {
+        let (command, argument) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let name = command.split('@').next().unwrap_or("").to_lowercase();
+        if name == "info" {
+            if let Some(chat) = msg["chat"]["id"].as_i64() {
+                calls.push(ApiCall {
+                    method: "sendRichMessage",
+                    body: json!({"chat_id":chat,"rich_message":app_info(history,argument.trim())}),
+                });
+            }
             return Ok(calls);
         }
-        (msg, query(&name, 0), false)
+        (msg, Query::command(&name), false)
     };
     let Some(chat) = message["chat"]["id"].as_i64() else {
         return Ok(calls);
     };
     let Some(q) = query else { return Ok(calls) };
-    let report = history.report_for(now, q.period, q.shift, q.sites)?;
+    let report = match history.report_for(now, q.period, q.shift, q.sites) {
+        Ok(report) => report,
+        Err(err) if edit && err.kind() == io::ErrorKind::InvalidInput => return Ok(calls),
+        Err(err) => return Err(err),
+    };
     let mut body = json!({"chat_id":chat,"rich_message":render(report,q.period,q.sites)});
     let method = if edit {
         let Some(id) = message["message_id"].as_i64() else {

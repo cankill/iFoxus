@@ -77,10 +77,20 @@ impl Telegram {
     fn serve(&self, history: &History, admins: &[i64]) -> Result<(), Box<dyn Error>> {
         let mut offset = 0;
         loop {
-            let updates=match self.call("getUpdates",&json!({"offset":offset,"timeout":25,"allowed_updates":["message","callback_query"]})){
-                Ok(value)=>value,
-                Err(Failure::Retry(secs))=>{thread::sleep(Duration::from_secs(secs));continue},
-                Err(Failure::Rejected(code))=>return Err(format!("Telegram rejected getUpdates ({code})").into()),
+            let poll = json!({
+                "offset": offset,
+                "timeout": 25,
+                "allowed_updates": ["message", "callback_query"]
+            });
+            let updates = match self.call("getUpdates", &poll) {
+                Ok(value) => value,
+                Err(Failure::Retry(secs)) => {
+                    thread::sleep(Duration::from_secs(secs));
+                    continue;
+                }
+                Err(Failure::Rejected(code)) => {
+                    return Err(format!("Telegram rejected getUpdates ({code})").into());
+                }
             };
             for update in updates.as_array().ok_or("invalid update list")? {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
@@ -173,14 +183,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/botTEST", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
+            let mut received = Vec::new();
             let batch = json!([
                 {"update_id":15,"message":{"from":{"id":12},"chat":{"id":12},"text":"/stats"}},
                 {"update_id":16,"message":{"from":{"id":42},"chat":{"id":42},"text":"/daily"}}
             ]);
-            for (expected, response) in [
-                ("getUpdates", json!({"ok":true,"result":batch})),
-                ("sendRichMessage", json!({"ok":true,"result":{}})),
-                ("getUpdates", json!({"ok":false,"error_code":401})),
+            for response in [
+                json!({"ok":true,"result":batch}),
+                json!({"ok":true,"result":{}}),
+                json!({"ok":false,"error_code":401}),
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
@@ -189,7 +200,7 @@ mod tests {
                 let mut reader = BufReader::new(&socket);
                 let mut first = String::new();
                 reader.read_line(&mut first).unwrap();
-                assert!(first.starts_with(&format!("POST /botTEST/{expected} ")));
+
                 let mut length = None;
                 for line in (&mut reader).lines() {
                     let line = line.unwrap();
@@ -205,22 +216,37 @@ mod tests {
                 let mut body = vec![0; length.unwrap()];
                 reader.read_exact(&mut body).unwrap();
                 let body: Value = serde_json::from_slice(&body).unwrap();
-                if expected == "sendRichMessage" {
-                    assert_eq!(body["chat_id"], 42);
-                    assert!(body["rich_message"]["blocks"].is_array())
+                received.push((first, body));
+                let status = if response["ok"] == true {
+                    "200 OK"
                 } else {
-                    assert_eq!(body["offset"], if response["ok"] == true { 0 } else { 17 });
-                }
+                    "401 Unauthorized"
+                };
                 let data = response.to_string();
-                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",data.len(),data).unwrap();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).unwrap();
             }
+            received
         });
         let telegram = Telegram {
-            http: ureq::agent(),
+            http: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into(),
             endpoint,
         };
         let error = telegram.serve(&History::default(), &[42]).unwrap_err();
         assert!(error.to_string().contains("401"));
-        server.join().unwrap();
+        let received = server.join().unwrap();
+        for ((request, _), method) in
+            received
+                .iter()
+                .zip(["getUpdates", "sendRichMessage", "getUpdates"])
+        {
+            assert!(request.starts_with(&format!("POST /botTEST/{method} ")));
+        }
+        assert_eq!(received[0].1["offset"], 0);
+        assert_eq!(received[1].1["chat_id"], 42);
+        assert!(received[1].1["rich_message"]["blocks"].is_array());
+        assert_eq!(received[2].1["offset"], 17);
     }
 }

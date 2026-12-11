@@ -14,8 +14,10 @@ The Swift trainer is in `tools/facetouch-trainer/main.swift`. Build it with `xcr
 
 ## Historical Telegram reports
 
-Build the Rust agent with `cargo build --release -p ifocus`. Start `ifocus reports /path/to/archive` with a copy of a Go statistics database, a Telegram bot token in `TG_BOT_TOKEN`, and an explicit comma-separated `TG_ADMIN_IDS` allowlist. The agent also accepts the Go environment file via `PARENTAL_CONTROL_ENV` or `IFOCUS_ENV`. Environment variables take precedence.
+Build the Rust agent with `cargo build --release -p ifocus`. Start `ifocus reports /path/to/archive` with a copy of a Go statistics database, a Telegram bot token in `TG_BOT_TOKEN`, and an explicit comma-separated `TG_ADMIN_IDS` allowlist. The agent also accepts the Go environment file via `PARENTAL_CONTROL_ENV` or `IFOCUS_ENV`. Environment variables take precedence. The existing Salt configuration supplies the administrator list. Installations that relied on a compiled-in Go default must set their existing administrator IDs in private configuration before starting iFocus.
 
-The command reads the archive once, then answers Telegram queries until interrupted. Use a test bot during migration so the running Go service and Rust agent do not compete for updates. The supported commands for historical usage are `/stats`, `/hourly`, `/daily`, `/weekly` and `/sites`. Existing period and navigation buttons remain usable. See the [reference command inventory](docs/command-compatibility.md).
+The command reads the archive once, then answers Telegram queries until interrupted. Use a test bot during migration so the running Go service and Rust agent do not compete for updates. The supported commands for historical usage are `/stats`, `/hourly`, `/daily`, `/weekly` and `/sites`. Use `/info NAME` to look up tracked applications by the name shown in a usage report. The reader loads the Go `apps` dictionary, including multiple bundles with the same display name. Existing period and navigation buttons remain usable. See the [reference command inventory](docs/command-compatibility.md).
 
 Run `cargo test --locked -p ifocus` for archive compatibility. The six JSON fixtures were produced by the Go report renderer and storage implementation at commit 7701f25 with the synthetic database in `agent/tests/archive` and local time fixed to 12 November 2026 at 14:20.
+
+Run `tests/reference/compare-reports.sh /path/to/parental-control` to regenerate the six expected responses in a temporary directory and compare them with the checked-in fixtures.
