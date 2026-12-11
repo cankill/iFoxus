@@ -22,7 +22,7 @@ Build the Rust agent with `cargo build --release -p ifocus`. Start `ifocus repor
 
 The command serves Telegram queries until interrupted. Before each authorized update batch it refreshes application and activity buckets published by the Rust tracker. Use a test bot during migration so the running Go service and Rust agent do not compete for updates. The supported commands for historical usage are `/stats`, `/hourly`, `/daily`, `/weekly` and `/sites`. The `/activity` command renders an hourly, daily or weekly PNG with the archived input counts and presence intervals. Old navigation buttons can edit existing charts. Use `/info NAME` to look up tracked applications by the name shown in a usage report. The reader loads the Go `apps` dictionary, including multiple bundles with the same display name. Existing period and navigation buttons remain usable. See the [reference command inventory](docs/command-compatibility.md).
 
-The `/web` and `/media` menus recognize the existing Telegram buttons. Sites opens the archived domain report. Current-tab lookup, live camera checks, screen capture and audio/video capture display an availability message in this build.
+The `/web` and `/media` menus recognize the existing Telegram buttons. Sites opens the domain report, including new local sessions. `/presence` shows the last recorded observation and its timestamp. Live camera checks, full tab URLs, screen capture and audio/video capture are unavailable in this build.
 
 In `agent` mode, `/presence_on 22:00-06:00 Mon,Fri` saves an overnight schedule starting on the selected days. A clock time such as `18:30` expires at the next occurrence. A duration such as `1d10h30s` is relative to the current time. `/presence_on` with no argument enables the full week. `/presence_off` preserves the saved window and disables it. The agent uses the Go version-1 settings file and shows whether the schedule applies at the time of the request. Camera monitoring is still pending. The `reports` command only reads this file.
 
@@ -47,6 +47,16 @@ Add `--activity` to `ifocus track DATABASE_DIRECTORY` to include local input act
 The report comparison script also replays switches across an hour boundary, a lock interval and a restart in Go and Rust, and compares their application counters byte for byte.
 
 For automatic recording by the installed LaunchAgent, run `ifocus recording DATABASE_DIRECTORY apps` as the Mac user. Choose `activity` to include aggregate input counts, or `off` to stop. The setting applies to the selected database, takes effect while the agent is running and survives login. The default is off. Configured Telegram administrators can view reports from this database.
+
+## Site and presence sessions
+
+From Terminal in the logged-in Mac user's graphical session, run `/opt/ifocus/ifocus session /opt/ifocus/data sites` to record foreground website domain time. Use `presence` to record scheduled presence observations, or `both` for both reports. Ctrl-C ends the session. The installed agent serves the updates through the existing Telegram bot. A session is started locally and ends when the terminal closes.
+
+Site timing supports Safari, Chrome, Brave, Edge and Yandex. The browser may request macOS Automation permission. The adapter returns only the website host (including a port when present) or the label “Local file.” Paths, search queries and credentials are excluded. A failed lookup skips that sample. Only one session writes these counters at a time. A delay between polls contributes at most one configured polling interval to the usage report.
+
+Presence uses the schedule set by `/presence_on`. With Input Monitoring permission, newly observed keyboard or mouse activity within the idle grace period produces a present sample. Idle time and unavailable input produce an unavailable sample. For an explicit image-based observation, use `ifocus detect presence --record-in DATABASE IMAGE [IMAGE ...]`. The database receives a timestamp, observation kind, interval and miss threshold. The image remains at the selected path. Repeated missing observations are debounced in the daily and weekly reports.
+
+The session reads deployment defaults from environment variables or the Go-compatible file named by `IFOCUS_ENV`. The default site interval is three seconds. Presence defaults to a sixty-second interval, a two-minute idle grace period, and a three-check absence threshold.
 
 ## Domain restrictions on macOS
 

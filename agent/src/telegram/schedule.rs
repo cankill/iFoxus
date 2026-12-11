@@ -32,14 +32,13 @@ struct Policy {
 }
 
 impl Policy {
-    fn describe(&self, now: DateTime<Local>) -> Option<String> {
+    fn window(&self, now: DateTime<Local>) -> Option<(String, bool)> {
         let mut days = self.work_days.clone().unwrap_or_default();
         days.sort_unstable();
         days.dedup();
-        let names = days
-            .iter()
-            .map(|i| DAYS.get(*i as usize).copied())
-            .collect::<Option<Vec<_>>>()?;
+        if days.iter().any(|&day| day > 6) {
+            return None;
+        }
         let mut weekday = now.weekday().num_days_from_sunday();
         let (schedule, in_time) = match self.mode.as_str() {
             "always" => ("Always".into(), true),
@@ -67,6 +66,17 @@ impl Policy {
             _ => return None,
         };
         let active = self.enabled && in_time && (days.is_empty() || days.contains(&weekday));
+        Some((schedule, active))
+    }
+    fn describe(&self, now: DateTime<Local>) -> Option<String> {
+        let (schedule, active) = self.window(now)?;
+        let mut days = self.work_days.clone().unwrap_or_default();
+        days.sort_unstable();
+        days.dedup();
+        let names = days
+            .iter()
+            .map(|i| DAYS.get(*i as usize).copied())
+            .collect::<Option<Vec<_>>>()?;
         let days = if names.is_empty() {
             "Every day".into()
         } else {
@@ -323,6 +333,23 @@ impl PresenceSchedule {
                 work_days: Some(days),
             },
         }
+    }
+
+    /// Evaluate the operator's saved schedule for a locally started observation.
+    pub fn active_at(&self, now: DateTime<Local>) -> io::Result<bool> {
+        let policy = match read_settings(&self.root.join(FILE_NAME), now) {
+            Ok(settings) => settings.policy,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                self.defaults.clone()
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(policy.window(now).is_some_and(|(_, active)| active))
     }
 
     pub fn handle(

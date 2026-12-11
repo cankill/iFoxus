@@ -584,3 +584,47 @@ fn daily_clock_rolls_the_normalized_time_across_a_dst_gap() {
             .unwrap();
     assert_eq!(saved["policy"]["until"], "2026-03-09T01:30:00-04:00");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn local_check_in_publishes_counts_without_archiving_the_frame() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/blank.png");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_ifocus"))
+        .args(["detect", "presence", "--record-in"])
+        .arg(root.path())
+        .arg(fixture)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    let history = History::load(root.path()).unwrap();
+    let results = handle(&history, &[19], Local::now(), &command(19, "/presence")).unwrap();
+    assert!(
+        results[0].body["rich_message"]["blocks"][1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Last recorded observation: No person detected at ")
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn telegram_and_background_processes_cannot_start_a_local_session() {
+    let root = tempfile::tempdir().unwrap();
+    let r = std::process::Command::new(env!("CARGO_BIN_EXE_ifocus"))
+        .arg("session")
+        .arg(root.path())
+        .arg("both")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("foreground terminal"));
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}

@@ -16,7 +16,7 @@ use std::{
 
 const JOURNAL: &str = ".ifocus-activity-pending";
 
-fn counters() -> Option<(u32, u32)> {
+pub(crate) fn counters() -> Option<(u32, u32)> {
     if !CGPreflightListenEventAccess() {
         return None;
     }

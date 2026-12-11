@@ -439,17 +439,21 @@ fn dispatch<'a>(
         Kind::Url => Ok((
             notice(
                 "Browser URL unavailable",
-                "This version does not read the active tab. Use /sites for domain history.",
+                "Full tab URLs are unavailable. Use /sites for recorded domain time.",
             ),
             None,
         )),
-        Kind::PresenceCheck => Ok((
-            notice(
-                "Presence unavailable",
-                "This version does not take live camera observations. Use /presence_status for the schedule and reports.",
-            ),
-            None,
-        )),
+        Kind::PresenceCheck => {
+            let observation = history().ok().and_then(|h| h.activity.latest_presence(now));
+            let text=match observation {
+                Some((at,kind))=>{
+                    let state=match kind {1=>"Presence detected",2=>"No person detected",_=>"Unavailable"};
+                    format!("Last recorded observation: {state} at {}. Use /presence_status for reports.", at.format("%Y-%m-%d %H:%M:%S %:z"))
+                }
+                None=>"No recorded presence observation is available. Use /presence_status for the schedule and reports.".into()
+            };
+            Ok((notice("Presence", &text), None))
+        }
         Kind::Video | Kind::Screen | Kind::Audio => Ok((
             notice(
                 "Media unavailable",

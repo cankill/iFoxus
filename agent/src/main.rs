@@ -8,6 +8,8 @@ mod labels;
 mod recording;
 mod restrictions;
 #[cfg(target_os = "macos")]
+mod session;
+#[cfg(target_os = "macos")]
 mod tracking;
 #[cfg(target_os = "macos")]
 mod workspace;
@@ -247,7 +249,7 @@ impl Telegram {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | helper-status";
+    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | detect presence IMAGE | detect chin IMAGE [COMPILED_MODEL] | session DATABASE_DIRECTORY sites|presence|both | helper-status";
     let mode = args.next().ok_or(usage)?;
     #[cfg(target_os = "macos")]
     if mode == "detect" {
@@ -303,7 +305,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         })?;
         return Ok(());
     }
-    if (mode != "reports" && mode != "agent") || option.is_some() {
+    if !(mode == "reports" || mode == "agent" || cfg!(target_os = "macos") && mode == "session")
+        || (mode != "session" && option.is_some())
+    {
         return Err(usage.into());
     }
     let mut settings = HashMap::new();
@@ -314,6 +318,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let setting = |name: &str| env::var(name).ok().or_else(|| settings.get(name).cloned());
+    #[cfg(target_os = "macos")]
+    if mode == "session" {
+        let choice = option
+            .as_deref()
+            .and_then(|s| s.to_str())
+            .ok_or("usage: ifocus session DATABASE sites|presence|both")?;
+        return Ok(session::run(&archive, choice, setting)?);
+    }
     let token = setting("TG_BOT_TOKEN").ok_or("TG_BOT_TOKEN is required")?;
     if token.is_empty()
         || !token

@@ -20,9 +20,10 @@ cp -R "$project/agent/tests/archive" "$scratch/archive"
     export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.25.11}"
     TZ=UTC PARENTAL_CONTROL_DB="$scratch/archive" IFOCUS_GOLDEN="$scratch/golden" \
         go test ./internal/bot -run '^TestExportIFocus$' -count=1
-    TZ=UTC PARENTAL_CONTROL_DB="$scratch/counters" go test ./internal/statistics/statstorage -run '^TestIFocusCounters$' -count=1
+    TZ=UTC PARENTAL_CONTROL_DB="$scratch/counters" go test ./internal/statistics/statstorage -run '^TestIFocus(Counters|Observations)$' -count=1
     TZ=UTC IFOCUS_SCHEDULE_REFERENCE="$scratch/schedule.json" go test ./internal/presence -run '^TestIFocusSchedule$' -count=1
 )
 diff -u "$project/agent/tests/presence-schedule.json" "$scratch/schedule.json"
 TZ=UTC IFOCUS_REFERENCE_COUNTERS="$scratch/counters" cargo test --locked --manifest-path "$project/Cargo.toml" -p ifocus --bin ifocus resumes_existing_counters
+TZ=UTC IFOCUS_REFERENCE_COUNTERS="$scratch/counters" cargo test --locked --manifest-path "$project/Cargo.toml" -p ifocus --bin ifocus new_observations_appear
 diff -ru "$project/agent/tests/golden" "$scratch/golden"

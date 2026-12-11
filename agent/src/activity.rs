@@ -49,6 +49,7 @@ pub struct ActivityCheckpoint {
 }
 #[derive(Default)]
 pub(crate) struct PresenceDay {
+    latest: Option<(i64, u8)>,
     pub present: u64,
     pub away: u64,
     pub unavailable: u64,
@@ -177,6 +178,9 @@ fn resolve(mut samples: Vec<Presence>) -> PresenceDay {
             }
         }
         for s in &samples[begin..i] {
+            if matches!(s.kind, 1..=3) {
+                day.latest = Some((s.at, s.kind));
+            }
             let seconds = s.seconds as u64;
             let end = s.at.saturating_add(s.seconds * 1_000_000_000);
             match kind {
@@ -308,6 +312,20 @@ impl Activity {
             Err(e) => return Err(e),
         }
         Ok(())
+    }
+
+    pub(crate) fn latest_presence(&self, now: DateTime<Local>) -> Option<(DateTime<Local>, u8)> {
+        let (stamp, kind) = self
+            .presence
+            .values
+            .range(..=now.date_naive())
+            .rev()
+            .filter_map(|(_, day)| day.latest)
+            .find(|(s, _)| *s <= now.timestamp_nanos_opt().unwrap_or(i64::MAX))?;
+        Some((
+            DateTime::from_timestamp_nanos(stamp).with_timezone(&Local),
+            kind,
+        ))
     }
 
     pub(crate) fn presence_days(&self) -> &BTreeMap<NaiveDate, PresenceDay> {

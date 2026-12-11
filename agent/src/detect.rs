@@ -4,12 +4,18 @@ use serde_json::json;
 use std::{error::Error, ffi::OsString, path::PathBuf};
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    let usage = "usage: ifocus detect presence IMAGE [IMAGE ...] | ifocus detect chin IMAGE [COMPILED_MODEL]";
+    let usage = "usage: ifocus detect presence [--record-in DATABASE] IMAGE [IMAGE ...] | ifocus detect chin IMAGE [COMPILED_MODEL]";
     let kind = args.next().ok_or(usage)?;
     if kind == "review" {
         return review(args);
     }
-    let image = PathBuf::from(args.next().ok_or(usage)?);
+    let mut first = args.next().ok_or(usage)?;
+    let mut record_in = None;
+    if kind == "presence" && first == "--record-in" {
+        record_in = Some(PathBuf::from(args.next().ok_or(usage)?));
+        first = args.next().ok_or(usage)?;
+    }
+    let image = PathBuf::from(first);
     if kind == "presence" {
         let mut result = analyze_presence(&image)?;
         let mut frames = 1;
@@ -23,6 +29,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dy
             json!({"humans":result.humans,"faces":result.faces,"present":result.present()});
         if frames > 1 {
             output["frames"] = frames.into();
+        }
+        if let Some(root) = record_in {
+            crate::session::record_frame_check(&root, chrono::Local::now(), result.present())?;
         }
         println!("{output}");
         return Ok(());
