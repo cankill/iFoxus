@@ -51,62 +51,86 @@ pub(crate) fn stop_flag() -> io::Result<Arc<AtomicBool>> {
     Ok(stop)
 }
 
+pub(crate) struct ActivationObserver(
+    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>,
+);
+impl ActivationObserver {
+    pub fn watch(
+        callback: impl Fn(DateTime<Local>, Option<AppInfo>) + Send + Sync + 'static,
+    ) -> Self {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let center = workspace.notificationCenter();
+        let observer = block2::RcBlock::new(move |note: NonNull<NSNotification>| {
+            let at = Local::now();
+            // AppKit owns the notification for the duration of this callback.
+            let app = unsafe { note.as_ref() }
+                .userInfo()
+                .and_then(|info| info.objectForKey(unsafe { NSWorkspaceApplicationKey }))
+                .and_then(|obj| obj.downcast::<NSRunningApplication>().ok())
+                .and_then(|app| app_info(&app));
+            callback(at, app);
+        });
+        // AppKit delivers on the main queue. The block captures a thread-safe sender.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &observer,
+            )
+        };
+        Self(token)
+    }
+}
+impl Drop for ActivationObserver {
+    fn drop(&mut self) {
+        unsafe {
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .removeObserver((*self.0).as_ref())
+        };
+    }
+}
+
+pub(crate) fn pump(seconds: f64) {
+    autoreleasepool(|_| {
+        NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(seconds))
+    });
+}
+
 pub(crate) fn track(root: &Path, activity: bool, stopped: impl FnMut() -> bool) -> io::Result<()> {
     let mut session = Session::open(root, Local::now())?;
     let workspace = NSWorkspace::sharedWorkspace();
-    let center = workspace.notificationCenter();
-    let (sender, changes) = mpsc::channel::<(DateTime<Local>, Option<AppInfo>)>();
-    let observer = block2::RcBlock::new(move |note: NonNull<NSNotification>| {
-        let at = Local::now();
-        // AppKit owns the notification for the duration of this callback.
-        let app = unsafe { note.as_ref() }
-            .userInfo()
-            .and_then(|info| info.objectForKey(unsafe { NSWorkspaceApplicationKey }))
-            .and_then(|obj| obj.downcast::<NSRunningApplication>().ok())
-            .and_then(|app| app_info(&app));
+    let (sender, changes) = mpsc::channel();
+    let _observer = ActivationObserver::watch(move |at, app| {
         let _ = sender.send((at, app));
     });
-    // AppKit delivers on the main queue. The block captures a thread-safe sender.
-    let token = unsafe {
-        center.addObserverForName_object_queue_usingBlock(
-            Some(NSWorkspaceDidActivateApplicationNotification),
-            None,
-            Some(&NSOperationQueue::mainQueue()),
-            &observer,
-        )
-    };
-    let result = (|| -> io::Result<()> {
-        let active = workspace
-            .frontmostApplication()
-            .and_then(|app| app_info(&app));
-        session.activate(active.as_ref(), Local::now())?;
-        eprintln!("Recording foreground application time locally.");
-        let mut sampler = activity.then(crate::input::Sampler::new);
-        if activity {
-            eprintln!(
-                "Recording keyboard and mouse activity counts locally while macOS Input Monitoring is enabled."
-            );
-            if !objc2_core_graphics::CGPreflightListenEventAccess() {
-                objc2_core_graphics::CGRequestListenEventAccess();
-            }
+    let active = workspace
+        .frontmostApplication()
+        .and_then(|app| app_info(&app));
+    session.activate(active.as_ref(), Local::now())?;
+    eprintln!("Recording foreground application time locally.");
+    let mut sampler = activity.then(crate::input::Sampler::new);
+    if activity {
+        eprintln!(
+            "Recording keyboard and mouse activity counts locally while macOS Input Monitoring is enabled."
+        );
+        if !objc2_core_graphics::CGPreflightListenEventAccess() {
+            objc2_core_graphics::CGRequestListenEventAccess();
         }
-        let run_loop = NSRunLoop::mainRunLoop();
-        run_session(&mut session, &changes, stopped, || {
-            autoreleasepool(|_| run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.25)));
-            let now = Local::now();
-            if let Some(sampler) = sampler.as_mut() {
-                sampler.poll(root, now)?;
-            }
-            Ok(now)
-        })?;
+    }
+    run_session(&mut session, &changes, stopped, || {
+        pump(0.25);
+        let now = Local::now();
         if let Some(sampler) = sampler.as_mut() {
-            sampler.flush(root)?;
+            sampler.poll(root, now)?;
         }
-        Ok(())
-    })();
-    // Remove the exact observer returned by the registration above.
-    unsafe { center.removeObserver((*token).as_ref()) };
-    result
+        Ok(now)
+    })?;
+    if let Some(sampler) = sampler.as_mut() {
+        sampler.flush(root)?;
+    }
+    Ok(())
 }
 
 fn run_session(

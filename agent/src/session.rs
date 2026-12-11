@@ -10,7 +10,6 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     sync::atomic::Ordering,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -70,7 +69,7 @@ fn record_domain(
     browser: &str,
     domain: &str,
     raw: i64,
-    interval: i64,
+    measured: i64,
 ) -> io::Result<()> {
     use ring::digest::{SHA256, digest};
     let base = root.join("domctx");
@@ -89,11 +88,6 @@ fn record_domain(
         raw_millis: 0,
         millis: 0,
     });
-    let measured = if raw <= 0 || raw > interval {
-        interval
-    } else {
-        raw
-    };
     usage.raw_millis = usage
         .raw_millis
         .checked_add(if raw > 0 { raw } else { measured })
@@ -182,7 +176,7 @@ fn site_sample() -> io::Result<Option<(String, String)>> {
                 "browser did not respond",
             ));
         }
-        thread::sleep(Duration::from_millis(40));
+        crate::workspace::pump(0.04);
     }
     let output = child.wait_with_output()?;
     if !output.status.success() {
@@ -202,8 +196,20 @@ fn site_sample() -> io::Result<Option<(String, String)>> {
     Ok(Some((id, domain.to_owned())))
 }
 
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    fn SessionGetInfo(session: u32, actual: *mut u32, attributes: *mut u32) -> i32;
+}
+
+fn graphical_login() -> bool {
+    // AuthSession.h: callerSecuritySession, sessionHasGraphicAccess, sessionIsRemote.
+    let mut flags = 0;
+    let status = unsafe { SessionGetInfo(u32::MAX, std::ptr::null_mut(), &mut flags) };
+    status == 0 && flags & 0x0010 != 0 && flags & 0x1000 == 0
+}
+
 fn local_terminal() -> bool {
-    io::stdin().is_terminal() && io::stdout().is_terminal() &&
+    graphical_login() && io::stdin().is_terminal() && io::stdout().is_terminal() &&
     std::env::var_os("SSH_CONNECTION").is_none() && std::env::var_os("SSH_TTY").is_none() &&
     // Read-only checks of the foreground process group and console owner.
     unsafe {libc::tcgetpgrp(libc::STDIN_FILENO)==libc::getpgrp() && fs::metadata("/dev/console").is_ok_and(|f|f.uid()==libc::geteuid() && f.uid()!=0)}
@@ -223,11 +229,7 @@ impl PresenceTiming {
                 .unwrap_or(default)
         };
         let interval = seconds("PRESENCE_INTERVAL_SECONDS", 60);
-        let interval = if (10..=3600).contains(&interval) {
-            interval
-        } else {
-            60
-        };
+        let interval = if interval >= 10 { interval } else { 60 };
         let grace = seconds("PRESENCE_IDLE_GRACE_SECONDS", 120);
         let grace = if grace < interval {
             interval * 2
@@ -252,13 +254,9 @@ pub(crate) fn record_frame_check(
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(io::Error::other("choose an existing database directory"));
     }
-    let timing = PresenceTiming::from_setting(|s| std::env::var(s).ok());
-    record_presence(
-        root,
-        at,
-        if present { 1 } else { 2 },
-        timing.interval,
-        timing.threshold,
+    atomic_write(
+        &root.join("presence-check.json"),
+        &serde_json::to_vec(&serde_json::json!({"at":at,"present":present}))?,
     )
 }
 
@@ -298,7 +296,9 @@ pub(crate) fn run(
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(default)
     };
-    let site_interval = Duration::from_secs(seconds("URL_POLL_SECONDS", 3).max(1).into());
+    let site_seconds = seconds("URL_POLL_SECONDS", 3);
+    let site_interval =
+        Duration::from_secs(if site_seconds == 0 { 3 } else { site_seconds }.into());
     let PresenceTiming {
         interval,
         grace,
@@ -317,6 +317,14 @@ pub(crate) fn run(
             "Recording scheduled presence from recent input. Idle or unavailable input is recorded as unavailable."
         );
     }
+    let (tx, changes) = std::sync::mpsc::channel();
+    let _observer = sites.then(|| {
+        crate::workspace::ActivationObserver::watch(move |at, app| {
+            let _ = tx.send((at, app.map(|a| a.bundle_id)));
+        })
+    });
+    let mut active = sites.then(foreground).flatten();
+    let mut since = Local::now();
     let mut previous_site = Instant::now();
     let mut last_check = previous_site;
     let mut last_poll = previous_site;
@@ -330,7 +338,7 @@ pub(crate) fn run(
         }
         if presence && last_check.elapsed() >= Duration::from_secs(interval.into()) {
             last_check = Instant::now();
-            if schedule.active_at(at)? {
+            if interval <= 3600 && schedule.active_at(at).unwrap_or(false) {
                 let kind = if input.recent(last_check, grace) {
                     1
                 } else {
@@ -343,19 +351,30 @@ pub(crate) fn run(
             let now = Instant::now();
             let elapsed = now.duration_since(previous_site).as_millis() as i64;
             previous_site = now;
-            match site_sample() {
+            let sample = site_sample();
+            for (stamp, app) in changes.try_iter() {
+                active = app;
+                since = stamp;
+            }
+            match sample {
                 Ok(Some((browser, domain)))
                     if !stop.load(Ordering::Relaxed) && local_terminal() =>
                 {
                     denied = false;
-                    record_domain(
-                        root,
-                        at,
-                        &browser,
-                        &domain,
-                        elapsed,
-                        site_interval.as_millis() as i64,
-                    )?;
+                    let max_ms = site_interval.as_millis() as i64;
+                    let mut measured = if elapsed <= 0 || elapsed > max_ms {
+                        max_ms
+                    } else {
+                        elapsed
+                    };
+                    if active.as_deref() == Some(&browser) {
+                        measured = measured.min((at - since).num_milliseconds().max(0));
+                    } else {
+                        active = Some(browser.clone());
+                        since = at;
+                        measured = 0;
+                    }
+                    record_domain(root, at, &browser, &domain, elapsed, measured)?;
                 }
                 Err(_) if !denied => {
                     denied = true;
@@ -366,7 +385,7 @@ pub(crate) fn run(
                 _ => {}
             }
         }
-        thread::sleep(Duration::from_millis(200));
+        crate::workspace::pump(0.2);
     }
     Ok(())
 }
@@ -431,7 +450,7 @@ mod tests {
                 browser,
                 domain,
                 elapsed,
-                3000,
+                elapsed.min(3000),
             )
             .unwrap();
         }
@@ -495,7 +514,7 @@ function run() {
     const cases=[
         ["https://user:pw@www.example.org:8443/private/path?q=secret#fragment","example.org:8443"],
         ["https://sub.example.org/secret","sub.example.org"],["file:///private/file.txt","Local file"],
-        ["about:blank",""],["chrome://newtab/",""],["",""]
+        ["about:blank",""],["chrome://newtab/",""],["ftp://files.example.org/pub","files.example.org"],["",""]
     ];
     for (const id of ["com.apple.Safari","com.google.Chrome","com.microsoft.edgemac","com.brave.Browser","ru.yandex.desktop.yandex-browser"]){
         safari=id==="com.apple.Safari";

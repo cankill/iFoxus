@@ -339,14 +339,7 @@ impl PresenceSchedule {
     pub fn active_at(&self, now: DateTime<Local>) -> io::Result<bool> {
         let policy = match read_settings(&self.root.join(FILE_NAME), now) {
             Ok(settings) => settings.policy,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                ) =>
-            {
-                self.defaults.clone()
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.defaults.clone(),
             Err(e) => return Err(e),
         };
         Ok(policy.window(now).is_some_and(|(_, active)| active))

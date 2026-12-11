@@ -11,7 +11,7 @@ function run(args) {
     if (!parts || !parts.scheme) return "";
     const scheme = ObjC.unwrap(parts.scheme);
     if (scheme === "file") return "Local file";
-    if (scheme !== "http" && scheme !== "https") return "";
+    if (scheme !== "http" && scheme !== "https" && scheme !== "ftp") return "";
     const host = ObjC.unwrap(parts.host);
     if (!host) return "";
     const port = ObjC.unwrap(parts.port);

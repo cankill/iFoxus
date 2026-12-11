@@ -145,3 +145,48 @@ pub(super) fn render(
     blocks.push(buttons(nav));
     Ok(json!({"blocks":blocks}))
 }
+
+pub(super) fn last_check(history: &crate::History, now: DateTime<Local>) -> io::Result<String> {
+    use std::io::Read;
+    #[derive(serde::Deserialize)]
+    struct Selected {
+        at: DateTime<Local>,
+        present: bool,
+    }
+    let observation = history.activity.latest_presence(now);
+    if let Some(root) = history.archive_root() {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        match options.open(root.join("presence-check.json")) {
+            Ok(f) if f.metadata()?.is_file() && f.metadata()?.len() <= 2048 => {
+                let selected: Selected = serde_json::from_reader(f.take(2049))?;
+                if selected.at <= now && observation.is_none_or(|(at, _)| selected.at >= at) {
+                    let state = if selected.present {
+                        "Presence detected"
+                    } else {
+                        "No person detected"
+                    };
+                    return Ok(format!(
+                        "Last selected-frame check: {state} at {}.",
+                        selected.at.format("%Y-%m-%d %H:%M:%S %:z")
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            _ => return Err(io::Error::other("invalid local check-in")),
+        }
+    }
+    Ok(match observation {
+        Some((at,kind))=>{
+            let state=match kind {1=>"Presence detected",2=>"No person detected",_=>"Unavailable"};
+            format!("Last recorded observation: {state} at {}. Use /presence_status for reports.",at.format("%Y-%m-%d %H:%M:%S %:z"))
+        }
+        None=>"No recorded presence observation is available. Use /presence_status for the schedule and reports.".into()
+    })
+}

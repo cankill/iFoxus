@@ -603,13 +603,14 @@ fn local_check_in_publishes_counts_without_archiving_the_frame() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    assert!(!root.path().join("presence").exists());
     let history = History::load(root.path()).unwrap();
     let results = handle(&history, &[19], Local::now(), &command(19, "/presence")).unwrap();
     assert!(
         results[0].body["rich_message"]["blocks"][1]["text"]
             .as_str()
             .unwrap()
-            .starts_with("Last recorded observation: No person detected at ")
+            .starts_with("Last selected-frame check: No person detected at ")
     );
 }
 
@@ -627,4 +628,34 @@ fn telegram_and_background_processes_cannot_start_a_local_session() {
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("foreground terminal"));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn damaged_policy_suspends_an_active_local_session_until_repaired() {
+    let root = tempfile::tempdir().unwrap();
+    let now = Local.with_ymd_and_hms(2026, 11, 12, 12, 0, 0).unwrap();
+    let schedule = ifocus::PresenceSchedule::new(root.path(), |key| {
+        (key == "PRESENCE_ENABLED").then(|| "true".into())
+    });
+    assert!(schedule.active_at(now).unwrap());
+    std::fs::write(root.path().join("presence-settings.json"), "{").unwrap();
+    assert!(schedule.active_at(now).is_err());
+}
+
+#[test]
+fn last_observation_ignores_future_rows_after_clock_adjustment() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("presence/2026-11-12");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = Local.with_ymd_and_hms(2026, 11, 12, 12, 30, 0).unwrap();
+    let rows=[(-1,1),(1,3)].map(|(shift,kind)|json!({"at":(now+chrono::Duration::minutes(shift)).timestamp_nanos_opt().unwrap(),"kind":kind,"seconds":60}));
+    std::fs::write(dir.join("12.sdb"), serde_json::to_vec(&rows).unwrap()).unwrap();
+    let h = History::load(root.path()).unwrap();
+    let reply = handle(&h, &[19], now, &command(19, "/presence")).unwrap();
+    assert!(
+        reply[0].body["rich_message"]["blocks"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Presence detected at 2026-11-12 12:29")
+    );
 }

@@ -444,14 +444,9 @@ fn dispatch<'a>(
             None,
         )),
         Kind::PresenceCheck => {
-            let observation = history().ok().and_then(|h| h.activity.latest_presence(now));
-            let text=match observation {
-                Some((at,kind))=>{
-                    let state=match kind {1=>"Presence detected",2=>"No person detected",_=>"Unavailable"};
-                    format!("Last recorded observation: {state} at {}. Use /presence_status for reports.", at.format("%Y-%m-%d %H:%M:%S %:z"))
-                }
-                None=>"No recorded presence observation is available. Use /presence_status for the schedule and reports.".into()
-            };
+            let text = history()
+                .and_then(|h| presence::last_check(h, now))
+                .unwrap_or_else(|_| "Could not read the last presence observation.".into());
             Ok((notice("Presence", &text), None))
         }
         Kind::Video | Kind::Screen | Kind::Audio => Ok((
