@@ -149,20 +149,25 @@ impl Telegram {
                 }
             };
             let batch = updates.as_array().ok_or("invalid update list")?;
-            if batch
-                .iter()
-                .any(|update| ifocus::authorized(admins, update))
-                && let Err(err) = history.refresh()
-            {
-                eprintln!("Could not refresh report database: {err}");
-                thread::sleep(Duration::from_secs(3));
-                continue;
-            }
+            let mut refreshed = None;
             for update in batch {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
                 let calls = match limits.and_then(|limits| limits.handle(admins, update)) {
                     Some(result) => Ok(result),
-                    None => handle(history, admins, Local::now(), update),
+                    None if !ifocus::authorized(admins, update) => Ok(Vec::new()),
+                    None => {
+                        let ready = *refreshed.get_or_insert_with(|| {
+                            history
+                                .refresh()
+                                .map_err(|err| eprintln!("Report database refresh failed: {err}"))
+                                .is_ok()
+                        });
+                        if ready {
+                            handle(history, admins, Local::now(), update)
+                        } else {
+                            Ok(Vec::new())
+                        }
+                    }
                 };
                 match calls {
                     Ok(calls) => {

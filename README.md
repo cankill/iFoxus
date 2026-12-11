@@ -34,6 +34,6 @@ The report comparison script also replays switches across an hour boundary, a lo
 
 ## Domain restrictions on macOS
 
-Run `ifocus agent DATABASE_DIRECTORY` to serve reports and the administrator-only `/youtube` menu. The timer belongs to this process. Replacing or cancelling a timer takes effect immediately after a successful helper response. Restarting the process cancels the countdown and preserves the existing hosts entries, as in Go.
+Run `ifocus agent DATABASE_DIRECTORY` to serve reports and the administrator-only `/youtube` menu. The timer belongs to this process. A new command supersedes the previous timer immediately. If the helper is unavailable at expiry, the agent reports the failure and retries the block every 30 seconds until it succeeds or a new command cancels it. Restarting the process cancels the countdown and preserves the existing hosts entries, as in Go.
 
 The local daemon `ifocusd --agent-uid UID` runs as root. Its socket is accessible to the configured user and root. Both peers check kernel-supplied credentials. The protocol accepts the four domain names in the Go allowlist. The Telegram buttons change only youtube.com and www.youtube.com. Run `ifocus helper-status` from the agent account for a read-only round trip.

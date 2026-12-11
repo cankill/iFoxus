@@ -33,13 +33,12 @@ fn handle(stream: &UnixStream, agent_uid: u32, hosts: &Path) -> io::Result<()> {
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let uid = match (args.next(), args.next(), args.next()) {
-        (None, None, None) => 501,
         (Some(option), Some(value), None) if option == "--agent-uid" => value
             .parse::<u32>()
             .ok()
             .filter(|uid| *uid > 0 && *uid < u32::MAX)
             .ok_or_else(|| io::Error::other("invalid agent UID"))?,
-        _ => return Err(io::Error::other("usage: ifocusd [--agent-uid UID]")),
+        _ => return Err(io::Error::other("usage: ifocusd --agent-uid UID")),
     };
     if unsafe { libc::geteuid() } != 0 {
         return Err(io::Error::other("ifocusd requires root"));

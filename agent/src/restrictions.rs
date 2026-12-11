@@ -31,6 +31,7 @@ struct Job {
     reply: mpsc::Sender<io::Result<()>>,
 }
 struct Timer {
+    retrying: bool,
     end: Instant,
     chat: i64,
     duration: Duration,
@@ -41,25 +42,26 @@ struct Controller<F> {
 }
 impl<F: Fn(Command) -> io::Result<()>> Controller<F> {
     fn change(&mut self, action: Action, chat: i64, now: Instant) -> io::Result<()> {
-        (self.apply)(match action {
-            Action::Block => Command::Block,
-            _ => Command::Unblock,
-        })?;
         self.timer = match action {
             Action::Allow(duration) => Some(Timer {
                 end: now + duration,
+                retrying: false,
                 chat,
                 duration,
             }),
             _ => None,
         };
-        Ok(())
+        (self.apply)(match action {
+            Action::Block => Command::Block,
+            _ => Command::Unblock,
+        })
     }
     fn expire(&mut self, now: Instant) -> Option<ApiCall> {
         if !self.timer.as_ref().is_some_and(|t| t.end <= now) {
             return None;
         }
-        let t = self.timer.take()?;
+        let mut t = self.timer.take()?;
+        let chat = t.chat;
         let text = if (self.apply)(Command::Block).is_ok() {
             format!(
                 "The {} YouTube timer has finished. YouTube is now blocked.",
@@ -70,11 +72,18 @@ impl<F: Fn(Command) -> io::Result<()>> Controller<F> {
                 }
             )
         } else {
-            "YouTube timer expired. Could not reach the domain blocker.".into()
+            let notify = !t.retrying;
+            t.retrying = true;
+            t.end = now + Duration::from_secs(30);
+            self.timer = Some(t);
+            if !notify {
+                return None;
+            }
+            "YouTube timer expired. The domain blocker is unavailable. Retrying.".into()
         };
         Some(call(
             "sendRichMessage",
-            json!({"chat_id":t.chat,"rich_message":status(&text)}),
+            json!({"chat_id":chat,"rich_message":status(&text)}),
         ))
     }
 }
@@ -218,5 +227,34 @@ mod tests {
                 Command::Unblock
             ]
         );
+    }
+    #[test]
+    fn helper_outage_retries_until_a_new_command_or_restart() {
+        let online = std::cell::Cell::new(true);
+        let apply = |_| {
+            if online.get() {
+                Ok(())
+            } else {
+                Err(io::Error::other("offline"))
+            }
+        };
+        let now = Instant::now();
+        let duration = Duration::from_secs(1800);
+        let mut c = Controller { apply, timer: None };
+        c.change(Action::Allow(duration), 7, now).unwrap();
+        online.set(false);
+        assert!(c.expire(now + duration).is_some());
+        assert!(c.timer.as_ref().unwrap().retrying);
+        online.set(true);
+        assert!(c.expire(now + duration + Duration::from_secs(30)).is_some());
+        assert!(c.timer.is_none());
+        c.change(Action::Allow(duration), 7, now).unwrap();
+        online.set(false);
+        assert!(c.change(Action::Unblock, 7, now).is_err());
+        assert!(c.timer.is_none());
+        assert!(c.change(Action::Allow(duration), 7, now).is_err());
+        assert!(c.timer.is_some());
+        let mut restarted = Controller { apply, timer: None };
+        assert!(restarted.expire(now + duration).is_none());
     }
 }
