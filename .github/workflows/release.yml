@@ -28,7 +28,16 @@ jobs:
           (cd target/dist && shasum -a 256 -c iFocus-0.1.0-macos-arm64.dmg.sha256)
 
       - name: Exercise managed release signing with a disposable publisher
-        run: packaging/test-signing.sh target/test-signing
+        run: |
+          log="$RUNNER_TEMP/ifocus-test-signing.log"
+          if ! packaging/test-signing.sh target/test-signing > "$log" 2>&1; then
+            tail -20 "$log"
+            tail -8 "$log" | while IFS= read -r line; do
+              printf '::error title=Disposable signing test::%s\n' "$line"
+            done
+            exit 1
+          fi
+          tail -1 "$log"
 
   release:
     if: github.ref_type == 'tag'
