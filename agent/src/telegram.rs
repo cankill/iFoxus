@@ -296,6 +296,41 @@ pub fn handle(
     now: DateTime<Local>,
     update: &Value,
 ) -> io::Result<Vec<ApiCall>> {
+    dispatch(|| Ok(history), admins, now, update)
+}
+
+/// Refresh archived counters once per polling batch, only for commands that read them.
+pub fn handle_current(
+    history: &mut History,
+    refreshed: &mut Option<bool>,
+    admins: &[i64],
+    now: DateTime<Local>,
+    update: &Value,
+) -> io::Result<Vec<ApiCall>> {
+    dispatch(
+        || {
+            if *refreshed == Some(false) {
+                return Err(io::Error::other("archive unavailable"));
+            }
+            if refreshed.is_none() {
+                let status = history.refresh();
+                *refreshed = Some(status.is_ok());
+                status?;
+            }
+            Ok(history)
+        },
+        admins,
+        now,
+        update,
+    )
+}
+
+fn dispatch<'a>(
+    history: impl FnOnce() -> io::Result<&'a History>,
+    admins: &[i64],
+    now: DateTime<Local>,
+    update: &Value,
+) -> io::Result<Vec<ApiCall>> {
     let mut calls = Vec::new();
     if !authorized(admins, update) {
         return Ok(calls);
@@ -347,12 +382,12 @@ pub fn handle(
         if matches!(name.as_str(), "info" | "chin") {
             if let Some(chat) = msg["chat"]["id"].as_i64() {
                 let rich_message = if name == "chin" {
-                    let text = history
+                    let text = history()?
                         .chin_summary()
                         .unwrap_or_else(|_| "Storage unavailable.".to_owned());
                     json!({"blocks":[{"type":"heading","size":6,"text":"Chin-pinch statistics"},{"type":"paragraph","text":text}]})
                 } else {
-                    app_info(history, argument.trim())
+                    app_info(history()?, argument.trim())
                 };
                 calls.push(ApiCall {
                     chart_png: None,
@@ -369,18 +404,18 @@ pub fn handle(
     };
     let Some(q) = query else { return Ok(calls) };
     let result = match q.kind {
-        Kind::PresenceSettings => Ok((schedule::archived(history.archive_root(), now), None)),
+        Kind::PresenceSettings => Ok((schedule::archived(history()?.archive_root(), now), None)),
         Kind::Presence => {
-            presence::render(history.activity.presence_days(), now, q.period, q.shift)
+            presence::render(history()?.activity.presence_days(), now, q.period, q.shift)
                 .map(|m| (m, None))
         }
-        Kind::Activity => history
+        Kind::Activity => history()?
             .activity
             .report(now, q.period, q.shift)
             .and_then(render_activity),
         Kind::Sites | Kind::Usage => {
             let sites = q.kind == Kind::Sites;
-            history
+            history()?
                 .report_for(now, q.period, q.shift, sites)
                 .map(|r| (render(r, q.period, sites), None))
         }

@@ -460,3 +460,127 @@ fn schedule_commands_match_reopened_go_controller() {
         }
     }
 }
+
+#[test]
+fn telegram_retry_keeps_the_original_presence_deadline() {
+    let temp = tempfile::tempdir().unwrap();
+    let now = Local.with_ymd_and_hms(2026, 9, 7, 16, 30, 15).unwrap();
+    let mut update = command(19, "/presence_on 30s");
+    update["update_id"] = 42.into();
+    let path = temp.path().join("presence-settings.json");
+    let schedule = || ifocus::PresenceSchedule::new(temp.path(), |_| None);
+    schedule().handle(&[19], now, &update).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    schedule()
+        .handle(&[19], now + chrono::Duration::seconds(10), &update)
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    update["update_id"] = 43.into();
+    schedule()
+        .handle(&[19], now + chrono::Duration::seconds(10), &update)
+        .unwrap();
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let deadline =
+        chrono::DateTime::parse_from_rfc3339(state["policy"]["until"].as_str().unwrap()).unwrap();
+    assert_eq!(deadline, now + chrono::Duration::seconds(40));
+    let mut stop = command(19, "/presence_off");
+    stop["update_id"] = 44.into();
+    schedule()
+        .handle(&[19], now + chrono::Duration::seconds(12), &stop)
+        .unwrap();
+    let disabled = std::fs::read(&path).unwrap();
+    schedule()
+        .handle(&[19], now + chrono::Duration::seconds(13), &update)
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), disabled);
+    update["update_id"] = 5.into();
+    schedule()
+        .handle(&[19], now + chrono::Duration::days(8), &update)
+        .unwrap();
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["policy"]["enabled"], true);
+}
+
+#[test]
+fn damaged_history_does_not_suppress_media_navigation() {
+    let mut history = History::default();
+    let mut refreshed = Some(false);
+    let calls = ifocus::handle_current(
+        &mut history,
+        &mut refreshed,
+        &[19],
+        Local::now(),
+        &callback(19, "\u{c}hub-screen"),
+    )
+    .unwrap();
+    assert_eq!(calls[0].method, "answerCallbackQuery");
+    assert_eq!(
+        calls[1].body["rich_message"]["blocks"][0]["text"],
+        "Media unavailable"
+    );
+    assert!(
+        ifocus::handle_current(
+            &mut history,
+            &mut refreshed,
+            &[19],
+            Local::now(),
+            &command(19, "/daily")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn malformed_settings_can_be_repaired_without_changing_future_schemas() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("presence-settings.json");
+    std::fs::write(&path, "{").unwrap();
+    let schedule = ifocus::PresenceSchedule::new(temp.path(), |_| None);
+    let run = |cmd| {
+        schedule
+            .handle(&[19], Local::now(), &command(19, cmd))
+            .unwrap()
+    };
+    assert_eq!(
+        run("/presence_status")[0].body["rich_message"]["blocks"][0]["text"],
+        "Presence settings"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    run("/presence_off");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["policy"]["enabled"], false);
+    std::fs::write(&path, br#"{"version":2}"#).unwrap();
+    assert_eq!(
+        run("/presence_on")[0].body["rich_message"]["blocks"][0]["text"],
+        "Presence settings unavailable"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"version":2}"#);
+}
+
+#[test]
+fn daily_clock_rolls_the_normalized_time_across_a_dst_gap() {
+    const KEY: &str = "IFOCUS_DST_SCHEDULE_TEST";
+    if std::env::var_os(KEY).is_none() {
+        let outcome = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("TZ", "America/New_York")
+            .env(KEY, "1")
+            .args([
+                "--exact",
+                "daily_clock_rolls_the_normalized_time_across_a_dst_gap",
+            ])
+            .status()
+            .unwrap();
+        assert!(outcome.success());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let at = Local.with_ymd_and_hms(2026, 3, 8, 12, 0, 0).unwrap();
+    let schedule = ifocus::PresenceSchedule::new(temp.path(), |_| None);
+    schedule
+        .handle(&[19], at, &command(19, "/presence_on 02:30"))
+        .unwrap();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(temp.path().join("presence-settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["policy"]["until"], "2026-03-09T01:30:00-04:00");
+}

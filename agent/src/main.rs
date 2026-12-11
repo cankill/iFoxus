@@ -13,7 +13,7 @@ mod tracking;
 mod workspace;
 
 use chrono::Local;
-use ifocus::{History, handle};
+use ifocus::History;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -48,6 +48,20 @@ struct RetryParameters {
 enum Failure {
     Retry(u64),
     Rejected(i64),
+}
+
+// Telegram can deliver commands addressed to another bot in the same group.
+fn group_command_target(update: &Value) -> Option<&str> {
+    let message = &update["message"];
+    if message["chat"]["id"].as_i64()? >= 0 {
+        return None;
+    }
+    let cmd = message["text"]
+        .as_str()?
+        .split_whitespace()
+        .next()?
+        .strip_prefix('/')?;
+    Some(cmd.split_once('@')?.1)
 }
 
 impl Telegram {
@@ -143,6 +157,7 @@ impl Telegram {
         mut ready_file: Option<&Path>,
     ) -> Result<(), Box<dyn Error>> {
         let mut offset = 0;
+        let mut bot_username = None;
         loop {
             if let Some(limits) = limits {
                 for notice in limits.notices.try_iter() {
@@ -175,6 +190,29 @@ impl Telegram {
             let mut refreshed = None;
             for update in batch {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
+                let next = id.checked_add(1).ok_or("invalid update id")?;
+                if ifocus::authorized(admins, update)
+                    && let Some(target) = group_command_target(update)
+                {
+                    if bot_username.is_none() {
+                        let identity = self
+                            .call("getMe", &json!({}), None)
+                            .map_err(|_| "could not verify Telegram bot identity")?;
+                        bot_username = Some(
+                            identity["username"]
+                                .as_str()
+                                .ok_or("missing Telegram bot username")?
+                                .to_owned(),
+                        );
+                    }
+                    if !bot_username
+                        .as_deref()
+                        .is_some_and(|own: &str| own.eq_ignore_ascii_case(target))
+                    {
+                        offset = next;
+                        continue;
+                    }
+                }
                 let action = schedule
                     .and_then(|s| s.handle(admins, Local::now(), update))
                     .or_else(|| limits.and_then(|limits| limits.handle(admins, update)));
@@ -185,20 +223,13 @@ impl Telegram {
                 });
                 let calls = match action {
                     Some(result) => Ok(result),
-                    None if !ifocus::authorized(admins, update) => Ok(Vec::new()),
-                    None => {
-                        let ready = *refreshed.get_or_insert_with(|| {
-                            history
-                                .refresh()
-                                .map_err(|err| eprintln!("Report database refresh failed: {err}"))
-                                .is_ok()
-                        });
-                        if ready {
-                            handle(history, admins, Local::now(), update)
-                        } else {
-                            Ok(Vec::new())
-                        }
-                    }
+                    None => ifocus::handle_current(
+                        history,
+                        &mut refreshed,
+                        admins,
+                        Local::now(),
+                        update,
+                    ),
                 };
                 match calls {
                     Ok(calls) => {
@@ -208,7 +239,7 @@ impl Telegram {
                     }
                     Err(err) => eprintln!("Report unavailable: {err}"),
                 }
-                offset = id.checked_add(1).ok_or("invalid update id")?;
+                offset = next;
             }
         }
     }
@@ -486,17 +517,21 @@ mod tests {
     }
 
     #[test]
-    fn long_poll_replies_to_an_admin_and_acknowledges_both_updates() {
+    fn long_poll_checks_group_command_target_and_acknowledges_all_updates() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/botTEST", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let mut received = Vec::new();
             let batch = json!([
                 {"update_id":15,"message":{"from":{"id":12},"chat":{"id":12},"text":"/stats"}},
-                {"update_id":16,"message":{"from":{"id":42},"chat":{"id":42},"text":"/daily"}}
+                {"update_id":16,"message":{"from":{"id":42},"chat":{"id":42},"text":"/daily"}},
+                {"update_id":17,"message":{"from":{"id":42},"chat":{"id":-77},"text":"/presence_off@OtherMacBot"}},
+                {"update_id":18,"message":{"from":{"id":42},"chat":{"id":-77},"text":"/web@thisMacBot"}}
             ]);
             for response in [
                 json!({"ok":true,"result":batch}),
+                json!({"ok":true,"result":{}}),
+                json!({"ok":true,"result":{"username":"ThisMacBot"}}),
                 json!({"ok":true,"result":{}}),
                 json!({"ok":false,"error_code":401}),
             ] {
@@ -543,28 +578,39 @@ mod tests {
         };
         let temp = tempfile::tempdir().unwrap();
         let ready = temp.path().join("ready");
+        let schedule = ifocus::PresenceSchedule::new(temp.path(), |_| None);
         let error = telegram
-            .serve(&mut History::default(), &[42], None, None, Some(&ready))
+            .serve(
+                &mut History::default(),
+                &[42],
+                None,
+                Some(&schedule),
+                Some(&ready),
+            )
             .unwrap_err();
         assert!(error.to_string().contains("401"));
         let received = server.join().unwrap();
-        for ((request, _), method) in
-            received
-                .iter()
-                .zip(["getUpdates", "sendRichMessage", "getUpdates"])
-        {
+        for ((request, _), method) in received.iter().zip([
+            "getUpdates",
+            "sendRichMessage",
+            "getMe",
+            "sendRichMessage",
+            "getUpdates",
+        ]) {
             assert!(request.starts_with(&format!("POST /botTEST/{method} ")));
         }
         assert_eq!(received[0].1["offset"], 0);
         assert_eq!(received[0].1["timeout"], 0);
-        assert_eq!(received[2].1["timeout"], 25);
+        assert_eq!(received[4].1["timeout"], 25);
         assert_eq!(
             std::fs::read_to_string(ready).unwrap().trim(),
             std::process::id().to_string()
         );
         assert_eq!(received[1].1["chat_id"], 42);
         assert!(received[1].1["rich_message"]["blocks"].is_array());
-        assert_eq!(received[2].1["offset"], 17);
+        assert_eq!(received[3].1["chat_id"], -77);
+        assert_eq!(received[4].1["offset"], 19);
+        assert!(!temp.path().join("presence-settings.json").exists());
     }
 }
 
@@ -610,7 +656,7 @@ mod live_report_tests {
             assert_eq!(report.sites[0].1, 100);
             let update = json!({"message":{"chat":{"id":1},"from":{"id":1},"text":"/activity"}});
             assert!(
-                handle(&h, &[1], now, &update).unwrap()[0]
+                ifocus::handle(&h, &[1], now, &update).unwrap()[0]
                     .chart_png
                     .is_some()
             );

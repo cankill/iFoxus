@@ -1,5 +1,5 @@
 use super::{ApiCall, authorized, button, buttons, notice};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Timelike};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -10,6 +10,10 @@ use std::{
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Settings {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ifocus_update_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ifocus_update_at: Option<i64>,
     policy: Policy,
 }
 
@@ -29,7 +33,6 @@ struct Policy {
 
 impl Policy {
     fn describe(&self, now: DateTime<Local>) -> Option<String> {
-        use chrono::Timelike;
         let mut days = self.work_days.clone().unwrap_or_default();
         days.sort_unstable();
         days.dedup();
@@ -80,18 +83,30 @@ impl Policy {
 const FILE_NAME: &str = "presence-settings.json";
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-fn read_policy(path: &Path, now: DateTime<Local>) -> io::Result<Policy> {
+fn read_settings(path: &Path, now: DateTime<Local>) -> io::Result<Settings> {
     let file = regular_file(path, false)?;
     let mut bytes = Vec::new();
     file.take(65537).read_to_end(&mut bytes)?;
     if bytes.len() > 65536 {
         return Err(io::Error::other("settings file too large"));
     }
-    let stored: Settings = serde_json::from_slice(&bytes)?;
-    if stored.version != 1 || stored.policy.describe(now).is_none() {
-        return Err(io::Error::other("invalid settings"));
+    let raw: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if raw.get("version").is_some_and(|version| version != 1) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported presence settings version",
+        ));
     }
-    Ok(stored.policy)
+    let stored: Settings =
+        serde_json::from_value(raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if stored.policy.describe(now).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid presence policy",
+        ));
+    }
+    Ok(stored)
 }
 
 fn regular_file(path: &Path, create_lock: bool) -> io::Result<fs::File> {
@@ -118,6 +133,7 @@ fn settings_message(mut text: String, writable: bool) -> Value {
         keys.extend([
             button("Enable", "presence-enable"),
             button("Disable", "presence-disable"),
+            button("Check now", "presence-check"),
         ]);
     }
     keys.extend([
@@ -130,8 +146,8 @@ fn settings_message(mut text: String, writable: bool) -> Value {
 pub(super) fn archived(root: Option<&Path>, now: DateTime<Local>) -> Value {
     let text = root
         .ok_or_else(|| io::Error::other("no archive"))
-        .and_then(|root| read_policy(&root.join(FILE_NAME), now))
-        .map(|policy| policy.describe(now).unwrap_or_default())
+        .and_then(|root| read_settings(&root.join(FILE_NAME), now))
+        .map(|stored| stored.policy.describe(now).unwrap_or_default())
         .unwrap_or_else(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 "No saved presence schedule.".into()
@@ -256,10 +272,10 @@ impl Policy {
                 let target = if let Some(minute) = time {
                     let first = local_clock(now.date_naive(), minute);
                     match first {
-                        Some(t) if t <= now => now
+                        Some(t) if t <= now => t
                             .date_naive()
                             .checked_add_days(Days::new(1))
-                            .and_then(|d| local_clock(d, minute)),
+                            .and_then(|d| local_clock(d, t.hour() * 60 + t.minute())),
                         other => other,
                     }
                 } else {
@@ -357,12 +373,14 @@ impl PresenceSchedule {
         } else {
             "sendRichMessage"
         };
-        body["rich_message"] = self.apply(&name, arg, now).unwrap_or_else(|_| {
-            notice(
-                "Presence settings unavailable",
-                "Could not read or save the presence schedule.",
-            )
-        });
+        body["rich_message"] = self
+            .apply(&name, arg, now, update["update_id"].as_i64())
+            .unwrap_or_else(|_| {
+                notice(
+                    "Presence settings unavailable",
+                    "Could not read or save the presence schedule.",
+                )
+            });
         calls.push(ApiCall {
             method,
             body,
@@ -371,15 +389,43 @@ impl PresenceSchedule {
         Some(calls)
     }
 
-    fn apply(&self, name: &str, arg: &str, now: DateTime<Local>) -> io::Result<Value> {
+    fn apply(
+        &self,
+        name: &str,
+        arg: &str,
+        now: DateTime<Local>,
+        update_id: Option<i64>,
+    ) -> io::Result<Value> {
         let lock = regular_file(&self.root.join(".ifocus-presence.lock"), true)?;
         lock.lock()?;
         let path = self.root.join(FILE_NAME);
-        let mut policy = match read_policy(&path, now) {
-            Ok(p) => p,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => self.defaults.clone(),
+        let mut stored = match read_settings(&path, now) {
+            Ok(settings) => settings,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                Settings {
+                    version: 1,
+                    policy: self.defaults.clone(),
+                    ifocus_update_id: None,
+                    ifocus_update_at: None,
+                }
+            }
             Err(e) => return Err(e),
         };
+        // A poll batch may be redelivered after a crash. Telegram drops updates
+        // after 24 hours and may choose a new ID sequence after a week of silence.
+        let replay = update_id
+            .zip(stored.ifocus_update_id)
+            .is_some_and(|(incoming, last)| incoming <= last)
+            && stored
+                .ifocus_update_at
+                .is_some_and(|at| now.timestamp().saturating_sub(at) <= 2 * 86400);
+        let name = if replay { "presence_status" } else { name };
+        let policy = &mut stored.policy;
         let expired =
             policy.enabled && policy.mode == "until" && policy.until.is_some_and(|end| now >= end);
         match name {
@@ -402,7 +448,11 @@ impl PresenceSchedule {
             .ok_or_else(|| io::Error::other("invalid schedule"))?;
         if name != "presence_status" || expired {
             let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
-            serde_json::to_writer_pretty(&mut file, &Settings { version: 1, policy })?;
+            if name != "presence_status" {
+                stored.ifocus_update_id = update_id;
+                stored.ifocus_update_at = update_id.map(|_| now.timestamp());
+            }
+            serde_json::to_writer_pretty(&mut file, &stored)?;
             file.flush()?;
             file.as_file().sync_all()?;
             file.persist(path)?;
