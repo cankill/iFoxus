@@ -22,7 +22,7 @@ impl Bucket {
             + u64::from(self.mouse_only_seconds)
             + u64::from(self.both_seconds)
     }
-    fn add(&mut self, other: Self) -> io::Result<()> {
+    pub fn add(&mut self, other: Self) -> io::Result<()> {
         let sum = |a: u32, b: u32| {
             a.checked_add(b)
                 .ok_or_else(|| io::Error::other("activity counter overflow"))
@@ -40,6 +40,18 @@ pub struct Minute {
     pub keyboard: u64,
     pub mouse: u64,
 }
+#[derive(serde::Serialize, Deserialize)]
+pub struct ActivityCheckpoint {
+    pub hour: String,
+    pub minute: u32,
+    pub aggregate: Bucket,
+    pub events: Minute,
+}
+#[derive(Default)]
+struct PresenceDay {
+    intervals: Vec<(i64, i64)>,
+    hours: BTreeSet<NaiveDateTime>,
+}
 #[derive(Deserialize)]
 struct Presence {
     at: i64,
@@ -53,7 +65,7 @@ struct Presence {
 pub(crate) struct Activity {
     buckets: Folders<NaiveDateTime, [Bucket; 12]>,
     events: Folders<NaiveDateTime, BTreeMap<u32, Minute>>,
-    presence: Folders<NaiveDate, Vec<(i64, i64)>>,
+    presence: Folders<NaiveDate, PresenceDay>,
 }
 
 pub(crate) struct Summary {
@@ -173,6 +185,29 @@ fn bucket_hour(at: DateTime<Local>) -> NaiveDateTime {
 
 impl Activity {
     pub fn refresh(&mut self, root: &Path) -> io::Result<()> {
+        let open_guard = || -> io::Result<Option<fs::File>> {
+            let path = root.join("activity");
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => {
+                    let f = fs::File::open(path)?;
+                    f.lock_shared()?;
+                    Ok(Some(f))
+                }
+                Ok(_) => Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let guard = open_guard()?;
+        self.read_checkpoints(root)?;
+        if guard.is_none()
+            && let Some(_guard) = open_guard()?
+        {
+            self.read_checkpoints(root)?;
+        }
+        Ok(())
+    }
+    fn read_checkpoints(&mut self, root: &Path) -> io::Result<()> {
         self.buckets
             .refresh(&root.join("activity"), parse_hour, |_, dir| {
                 let mut buckets = [Bucket::default(); 12];
@@ -214,9 +249,35 @@ impl Activity {
                                 == day
                     }))
                 })?;
-                Ok(resolve(samples))
+                let intervals = resolve(samples);
+                let hours = intervals
+                    .iter()
+                    .map(|(a, _)| {
+                        bucket_hour(DateTime::from_timestamp_nanos(*a).with_timezone(&Local))
+                    })
+                    .collect();
+                Ok(PresenceDay { intervals, hours })
             },
         )?;
+        // An interrupted publisher leaves its absolute post-update values for replay.
+        let journal = root.join(".ifocus-activity-pending");
+        match fs::symlink_metadata(&journal) {
+            Ok(m) if m.is_file() => {
+                let cp: ActivityCheckpoint = serde_json::from_slice(&fs::read(journal)?)?;
+                let hour = parse_hour(&cp.hour)
+                    .filter(|_| cp.minute < 60)
+                    .ok_or_else(|| io::Error::other("invalid activity checkpoint"))?;
+                self.buckets.values.entry(hour).or_default()[cp.minute as usize / 5] = cp.aggregate;
+                self.events
+                    .values
+                    .entry(hour)
+                    .or_default()
+                    .insert(cp.minute, cp.events);
+            }
+            Ok(_) => return Err(io::Error::other("invalid activity checkpoint file")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
         Ok(())
     }
 
@@ -353,24 +414,18 @@ impl Activity {
             }
             tick += 3600;
         }
-        let mut merged = Vec::<(f64, f64)>::new();
-        for (&day, intervals) in &self.presence.values {
-            if period != Period::Hour
-                && let Some(off) = offset(day.and_hms_opt(0, 0, 0).unwrap())
-            {
+        for (&day, coverage) in &self.presence.values {
+            if period == Period::Hour {
+                offsets.extend(coverage.hours.iter().filter_map(|hour| offset(*hour)));
+            } else if let Some(off) = offset(day.and_hms_opt(0, 0, 0).unwrap()) {
                 offsets.insert(off);
             }
-            for &(a, b) in intervals {
+        }
+        let mut merged = Vec::<(f64, f64)>::new();
+        let dates = start.date_naive()..=(end - TimeDelta::nanoseconds(1)).date_naive();
+        for coverage in self.presence.values.range(dates).map(|(_, v)| v) {
+            for &(a, b) in &coverage.intervals {
                 let at = DateTime::from_timestamp_nanos(a).with_timezone(&Local);
-                if period == Period::Hour
-                    && let Some(off) = offset(bucket_hour(at))
-                {
-                    offsets.insert(off);
-                }
-                if day < start.date_naive() || day > (end - TimeDelta::nanoseconds(1)).date_naive()
-                {
-                    continue;
-                }
                 let from = (at - start)
                     .num_microseconds()
                     .map_or(f64::NEG_INFINITY, |t| t as f64 / 1e6)

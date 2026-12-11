@@ -6,4 +6,4 @@ mod telegram;
 pub use history::{AppInfo, History, Period, Report};
 pub use telegram::{ApiCall, authorized, handle};
 
-pub use activity::{Bucket as InputBucket, Minute as InputMinute};
+pub use activity::{ActivityCheckpoint, Bucket as InputBucket, Minute as InputMinute};
