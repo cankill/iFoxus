@@ -17,11 +17,7 @@ use std::{
     io,
     path::Path,
     ptr::NonNull,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, atomic::AtomicBool, mpsc},
     time::{Duration, Instant},
 };
 
@@ -48,10 +44,14 @@ fn app_info(app: &NSRunningApplication) -> Option<AppInfo> {
     })
 }
 
-pub(crate) fn track(root: &Path, activity: bool) -> io::Result<()> {
+pub(crate) fn stop_flag() -> io::Result<Arc<AtomicBool>> {
     let stop = Arc::new(AtomicBool::new(false));
     flag::register(SIGINT, Arc::clone(&stop))?;
     flag::register(SIGTERM, Arc::clone(&stop))?;
+    Ok(stop)
+}
+
+pub(crate) fn track(root: &Path, activity: bool, stopped: impl FnMut() -> bool) -> io::Result<()> {
     let mut session = Session::open(root, Local::now())?;
     let workspace = NSWorkspace::sharedWorkspace();
     let center = workspace.notificationCenter();
@@ -80,7 +80,7 @@ pub(crate) fn track(root: &Path, activity: bool) -> io::Result<()> {
             .frontmostApplication()
             .and_then(|app| app_info(&app));
         session.activate(active.as_ref(), Local::now())?;
-        eprintln!("Recording foreground application time locally. Press Ctrl-C to finish.");
+        eprintln!("Recording foreground application time locally.");
         let mut sampler = activity.then(crate::input::Sampler::new);
         if activity {
             eprintln!(
@@ -91,7 +91,7 @@ pub(crate) fn track(root: &Path, activity: bool) -> io::Result<()> {
             }
         }
         let run_loop = NSRunLoop::mainRunLoop();
-        run_session(&mut session, &changes, &stop, || {
+        run_session(&mut session, &changes, stopped, || {
             autoreleasepool(|_| run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.25)));
             let now = Local::now();
             if let Some(sampler) = sampler.as_mut() {
@@ -112,7 +112,7 @@ pub(crate) fn track(root: &Path, activity: bool) -> io::Result<()> {
 fn run_session(
     session: &mut Session,
     changes: &mpsc::Receiver<(DateTime<Local>, Option<AppInfo>)>,
-    stop: &AtomicBool,
+    mut stopped: impl FnMut() -> bool,
     mut pump: impl FnMut() -> io::Result<DateTime<Local>>,
 ) -> io::Result<()> {
     let mut last_flush = Instant::now();
@@ -121,7 +121,7 @@ fn run_session(
         for (at, app) in changes.try_iter() {
             session.activate(app.as_ref(), at)?;
         }
-        if stop.load(Ordering::Relaxed) {
+        if stopped() {
             return session.flush(now);
         }
         if last_flush.elapsed() >= Duration::from_secs(30) {
@@ -136,6 +136,7 @@ mod tests {
     use super::*;
     use chrono::{TimeDelta, TimeZone};
     use ifocus::{History, Period};
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn stop_before_first_checkpoint_flushes_the_last_activation() {
@@ -149,10 +150,15 @@ mod tests {
         };
         sender.send((start, Some(app))).unwrap();
         let stop = AtomicBool::new(false);
-        run_session(&mut session, &changes, &stop, || {
-            stop.store(true, Ordering::Relaxed);
-            Ok(start + TimeDelta::milliseconds(1600))
-        })
+        run_session(
+            &mut session,
+            &changes,
+            || stop.load(Ordering::Relaxed),
+            || {
+                stop.store(true, Ordering::Relaxed);
+                Ok(start + TimeDelta::milliseconds(1600))
+            },
+        )
         .unwrap();
         let apps = History::load(root.path())
             .unwrap()

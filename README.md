@@ -32,6 +32,8 @@ Add `--activity` to `ifocus track DATABASE_DIRECTORY` to include local input act
 
 The report comparison script also replays switches across an hour boundary, a lock interval and a restart in Go and Rust, and compares their application counters byte for byte.
 
+For automatic recording by the installed LaunchAgent, run `ifocus recording DATABASE_DIRECTORY apps` as the Mac user. Choose `activity` to include aggregate input counts, or `off` to stop. The setting applies to the selected database, takes effect while the agent is running and survives login. The default is off. Configured Telegram administrators can view reports from this database.
+
 ## Domain restrictions on macOS
 
 Run `ifocus agent DATABASE_DIRECTORY` to serve reports and the administrator-only `/youtube` menu. The timer belongs to this process. A new command supersedes the previous timer immediately. If the helper is unavailable at expiry, the agent reports the failure and retries the block every 30 seconds until it succeeds or a new command cancels it. Restarting the process cancels the countdown and preserves the existing hosts entries, as in Go.

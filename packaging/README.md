@@ -8,7 +8,7 @@ Open the DMG in Finder and run iFocus.pkg. The package places the binaries and t
 2. Store TG_BOT_TOKEN and TG_ADMIN_IDS in /opt/ifocus/config/agent.env. Restrict the file to the agent account (mode 0600).
 3. Copy com.simplemoves.ifocusd.plist from /opt/ifocus/launchd to /Library/LaunchDaemons. Set ProgramArguments.2 to the intended account's numeric UID. Set the plist owner to root:wheel and its mode to 0644. Load it with `sudo launchctl bootstrap system /Library/LaunchDaemons/com.simplemoves.ifocusd.plist`.
 4. From that user's graphical session, run `/opt/ifocus/ifocus helper-status`. An authenticated daemon replies with `ifocusd ready`.
-5. Copy com.simplemoves.ifocus.plist to that user's ~/Library/LaunchAgents and bootstrap the job in the user's gui launchd domain. The agent answers historical reports and domain restrictions. A local recording session is started separately with `ifocus track`.
+5. Copy com.simplemoves.ifocus.plist to that user's ~/Library/LaunchAgents and bootstrap the job in the user's gui launchd domain. The agent answers historical reports and domain restrictions. As the GUI user, choose automatic foreground app timing with `/opt/ifocus/ifocus recording /opt/ifocus/data apps`, or choose `activity` to include aggregate keyboard and mouse activity. The choice takes effect while running and survives login. Choose `off` to stop and flush the session. The default is off.
 
 The development build is intended for a prepared test Mac. A distributable release requires Developer ID Application signatures on the binaries and DMG, a Developer ID Installer signature on the PKG, and a stapled notarization ticket.
 

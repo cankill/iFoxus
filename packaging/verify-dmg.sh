@@ -20,6 +20,9 @@ payload=$work/pkg/Payload
 expected=$(printf '%s\n' ./ifocus ./ifocusd ./launchd ./launchd/com.simplemoves.ifocus.plist ./launchd/com.simplemoves.ifocusd.plist)
 actual=$(cd "$payload" && find . -mindepth 1 -print | LC_ALL=C sort)
 [[ "$expected" == "$actual" ]]
+expected_modes=$(printf '%s\n' '. 40755 0/0' './ifocus 100755 0/0' './ifocusd 100755 0/0' './launchd 40755 0/0' './launchd/com.simplemoves.ifocus.plist 100644 0/0' './launchd/com.simplemoves.ifocusd.plist 100644 0/0')
+actual_modes=$(lsbom -p fm/ "$work/pkg/Bom" | awk '{print $1, $2, $3}' | LC_ALL=C sort)
+[[ "$actual_modes" == "$expected_modes" ]] || { echo "Unexpected package modes or owners: $actual_modes" >&2; exit 1; }
 for binary in ifocus ifocusd; do
     [[ -f "$payload/$binary" && ! -L "$payload/$binary" && -x "$payload/$binary" ]]
     [[ "$(lipo -archs "$payload/$binary")" == arm64 ]]

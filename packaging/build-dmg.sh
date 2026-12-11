@@ -14,6 +14,7 @@ trap 'rm -rf "$work"' EXIT
 payload=$work/payload
 image=$work/image
 mkdir -p "$payload/launchd" "$image"
+chmod 0755 "$payload" "$payload/launchd" "$image"
 : "${IFOCUS_APP_IDENTITY:=}"
 : "${IFOCUS_PKG_IDENTITY:=}"
 if [[ -n "$IFOCUS_APP_IDENTITY" || -n "$IFOCUS_PKG_IDENTITY" ]]; then
@@ -26,8 +27,8 @@ fi
 target=aarch64-apple-darwin
 build_dir=${CARGO_TARGET_DIR:-"$project/target"}
 if [[ -z "${IFOCUS_BIN_DIR:-}" ]]; then
-cargo build --locked --manifest-path "$project/Cargo.toml" --target-dir "$build_dir" \
-    --target "$target" --release -p ifocus -p ifocus-helper --bin ifocus --bin ifocusd
+    cargo build --locked --manifest-path "$project/Cargo.toml" --target-dir "$build_dir" \
+        --target "$target" --release -p ifocus -p ifocus-helper --bin ifocus --bin ifocusd
     IFOCUS_BIN_DIR="$build_dir/$target/release"
 fi
 keychain_args=()
@@ -52,6 +53,7 @@ pkgbuild --root "$payload" --install-location /opt/ifocus --ownership recommende
     --identifier com.simplemoves.ifocus.pkg --version "${version%%-*}" \
     ${pkg_args[@]+"${pkg_args[@]}"} "$image/iFocus.pkg"
 if [[ -n "$IFOCUS_PKG_IDENTITY" ]]; then pkgutil --check-signature "$image/iFocus.pkg"; fi
+chmod 0644 "$image/iFocus.pkg"
 
 name="iFocus-$version-macos-arm64.dmg"
 hdiutil create -quiet -format UDZO -fs HFS+ -volname "iFocus $version" -srcfolder "$image" "$work/$name"

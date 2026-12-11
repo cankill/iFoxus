@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod input;
+#[cfg(target_os = "macos")]
+mod recording;
 mod restrictions;
 #[cfg(target_os = "macos")]
 mod tracking;
@@ -10,7 +12,15 @@ use chrono::Local;
 use ifocus::{History, handle};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, env, error::Error, path::PathBuf, thread, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    error::Error,
+    io::Write,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
 
 struct Telegram {
     http: ureq::Agent,
@@ -125,6 +135,7 @@ impl Telegram {
         history: &mut History,
         admins: &[i64],
         limits: Option<&restrictions::Restrictions>,
+        mut ready_file: Option<&Path>,
     ) -> Result<(), Box<dyn Error>> {
         let mut offset = 0;
         loop {
@@ -135,7 +146,7 @@ impl Telegram {
             }
             let poll = json!({
                 "offset": offset,
-                "timeout": 25,
+                "timeout": if ready_file.is_some() { 0 } else { 25 },
                 "allowed_updates": ["message", "callback_query"]
             });
             let updates = match self.call("getUpdates", &poll, None) {
@@ -149,6 +160,13 @@ impl Telegram {
                 }
             };
             let batch = updates.as_array().ok_or("invalid update list")?;
+            if let Some(path) = ready_file.take() {
+                let mut marker = tempfile::NamedTempFile::new_in(
+                    path.parent().ok_or("missing readiness directory")?,
+                )?;
+                writeln!(marker, "{}", std::process::id())?;
+                marker.persist(path)?;
+            }
             let mut refreshed = None;
             for update in batch {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
@@ -185,7 +203,7 @@ impl Telegram {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | ifocus agent DATABASE_DIRECTORY | ifocus track DATABASE_DIRECTORY [--activity]";
+    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | agent DATABASE_DIRECTORY | track DATABASE_DIRECTORY [--activity] | recording DATABASE_DIRECTORY off|apps|activity | helper-status";
     let mode = args.next().ok_or(usage)?;
     if mode == "helper-status" {
         if args.next().is_some() {
@@ -201,13 +219,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(usage.into());
     }
     #[cfg(target_os = "macos")]
+    if mode == "recording" {
+        let choice = option.as_deref().and_then(|s| s.to_str()).ok_or(usage)?;
+        recording::set(&recording::preference_file()?, &archive, choice)?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
     if mode == "track" {
         let activity = match option.as_deref().and_then(|s| s.to_str()) {
             None if option.is_none() => false,
             Some("--activity") => true,
             _ => return Err(usage.into()),
         };
-        workspace::track(&archive, activity)?;
+        let stop = workspace::stop_flag()?;
+        workspace::track(&archive, activity, || {
+            stop.load(std::sync::atomic::Ordering::Relaxed)
+        })?;
         return Ok(());
     }
     if (mode != "reports" && mode != "agent") || option.is_some() {
@@ -248,8 +275,57 @@ fn main() -> Result<(), Box<dyn Error>> {
         http,
         endpoint: format!("https://api.telegram.org/bot{token}"),
     };
+    #[cfg(target_os = "macos")]
+    if mode == "agent" {
+        return run_agent(telegram, history, admins, archive.canonicalize()?);
+    }
     let limits = (mode == "agent").then(restrictions::Restrictions::start);
-    telegram.serve(&mut history, &admins, limits.as_ref())
+    let ready_file = (mode == "agent").then(|| archive.join(".agent-ready"));
+    telegram.serve(
+        &mut history,
+        &admins,
+        limits.as_ref(),
+        ready_file.as_deref(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn run_agent(
+    telegram: Telegram,
+    mut history: History,
+    admins: Vec<i64>,
+    database: PathBuf,
+) -> Result<(), Box<dyn Error>> {
+    use recording::Mode;
+    let preferences = recording::preference_file()?;
+    let stop = workspace::stop_flag()?;
+    let ready = database.join(".agent-ready");
+    let bot = thread::spawn(move || {
+        let limits = restrictions::Restrictions::start();
+        telegram
+            .serve(&mut history, &admins, Some(&limits), Some(&ready))
+            .map_err(|err| err.to_string())
+    });
+    let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed) || bot.is_finished();
+    // AppKit dispatches foreground application changes on the main thread.
+    while !stopped() {
+        let mode = recording::read(&preferences, &database);
+        if mode != Mode::Off
+            && let Err(err) = workspace::track(&database, mode == Mode::Activity, || {
+                stopped() || recording::read(&preferences, &database) != mode
+            })
+        {
+            eprintln!("Local recording unavailable: {err}");
+        }
+        if !stopped() {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    if bot.is_finished() {
+        bot.join()
+            .map_err(|_| "Telegram worker stopped unexpectedly")??;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -405,8 +481,10 @@ mod tests {
                 .into(),
             endpoint,
         };
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("ready");
         let error = telegram
-            .serve(&mut History::default(), &[42], None)
+            .serve(&mut History::default(), &[42], None, Some(&ready))
             .unwrap_err();
         assert!(error.to_string().contains("401"));
         let received = server.join().unwrap();
@@ -418,6 +496,12 @@ mod tests {
             assert!(request.starts_with(&format!("POST /botTEST/{method} ")));
         }
         assert_eq!(received[0].1["offset"], 0);
+        assert_eq!(received[0].1["timeout"], 0);
+        assert_eq!(received[2].1["timeout"], 25);
+        assert_eq!(
+            std::fs::read_to_string(ready).unwrap().trim(),
+            std::process::id().to_string()
+        );
         assert_eq!(received[1].1["chat_id"], 42);
         assert!(received[1].1["rich_message"]["blocks"].is_array());
         assert_eq!(received[2].1["offset"], 17);
