@@ -31,3 +31,9 @@ The foreground session listens for application switches through NSWorkspace. It 
 Add `--activity` to `ifocus track DATABASE_DIRECTORY` to include local input activity. macOS controls access through Input Monitoring. While the command is running, it samples cumulative keyboard and mouse counters once per second and records which categories were active. A ten-second flush, a minute change, or a normal shutdown publishes the five-minute totals and second masks used by Go.
 
 The report comparison script also replays switches across an hour boundary, a lock interval and a restart in Go and Rust, and compares their application counters byte for byte.
+
+## Domain restrictions on macOS
+
+Run `ifocus agent DATABASE_DIRECTORY` to serve reports and the administrator-only `/youtube` menu. The timer belongs to this process. Replacing or cancelling a timer takes effect immediately after a successful helper response. Restarting the process cancels the countdown and preserves the existing hosts entries, as in Go.
+
+The local daemon `ifocusd --agent-uid UID` runs as root. Its socket is accessible to the configured user and root. Both peers check kernel-supplied credentials. The protocol accepts the four domain names in the Go allowlist. The Telegram buttons change only youtube.com and www.youtube.com. Run `ifocus helper-status` from the agent account for a read-only round trip.

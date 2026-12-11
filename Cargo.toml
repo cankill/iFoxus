@@ -13,5 +13,5 @@ objc2-core-foundation = "0.3"
 objc2-image-io = "0.3"
 
 [workspace]
-members = ["agent"]
+members = ["agent", "helper"]
 resolver = "3"

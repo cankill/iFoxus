@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod input;
+mod restrictions;
 #[cfg(target_os = "macos")]
 mod tracking;
 #[cfg(target_os = "macos")]
@@ -103,9 +104,35 @@ impl Telegram {
         }
     }
 
-    fn serve(&self, history: &mut History, admins: &[i64]) -> Result<(), Box<dyn Error>> {
+    fn deliver(&self, call: ifocus::ApiCall) -> Result<(), Box<dyn Error>> {
+        loop {
+            match self.call(call.method, &call.body, call.chart_png.as_deref()) {
+                Ok(_) => return Ok(()),
+                Err(Failure::Retry(s)) => thread::sleep(Duration::from_secs(s)),
+                Err(Failure::Rejected(401)) => {
+                    return Err("Telegram rejected bot credentials".into());
+                }
+                Err(Failure::Rejected(code)) => {
+                    eprintln!("Telegram rejected {} ({code})", call.method);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn serve(
+        &self,
+        history: &mut History,
+        admins: &[i64],
+        limits: Option<&restrictions::Restrictions>,
+    ) -> Result<(), Box<dyn Error>> {
         let mut offset = 0;
         loop {
+            if let Some(limits) = limits {
+                for notice in limits.notices.try_iter() {
+                    self.deliver(notice)?;
+                }
+            }
             let poll = json!({
                 "offset": offset,
                 "timeout": 25,
@@ -133,25 +160,14 @@ impl Telegram {
             }
             for update in batch {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
-                match handle(history, admins, Local::now(), update) {
+                let calls = match limits.and_then(|limits| limits.handle(admins, update)) {
+                    Some(result) => Ok(result),
+                    None => handle(history, admins, Local::now(), update),
+                };
+                match calls {
                     Ok(calls) => {
                         for call in calls {
-                            loop {
-                                match self.call(call.method, &call.body, call.chart_png.as_deref())
-                                {
-                                    Ok(_) => break,
-                                    Err(Failure::Retry(secs)) => {
-                                        thread::sleep(Duration::from_secs(secs))
-                                    }
-                                    Err(Failure::Rejected(401)) => {
-                                        return Err("Telegram rejected bot credentials".into());
-                                    }
-                                    Err(Failure::Rejected(code)) => {
-                                        eprintln!("Telegram rejected {} ({code})", call.method);
-                                        break;
-                                    }
-                                }
-                            }
+                            self.deliver(call)?;
                         }
                     }
                     Err(err) => eprintln!("Report unavailable: {err}"),
@@ -164,9 +180,16 @@ impl Telegram {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage =
-        "usage: ifocus reports ARCHIVE_DIRECTORY | ifocus track DATABASE_DIRECTORY [--activity]";
+    let usage = "usage: ifocus reports ARCHIVE_DIRECTORY | ifocus agent DATABASE_DIRECTORY | ifocus track DATABASE_DIRECTORY [--activity]";
     let mode = args.next().ok_or(usage)?;
+    if mode == "helper-status" {
+        if args.next().is_some() {
+            return Err(usage.into());
+        }
+        ifocus_helper::check()?;
+        println!("ifocusd ready");
+        return Ok(());
+    }
     let archive = PathBuf::from(args.next().ok_or(usage)?);
     let option = args.next();
     if args.next().is_some() {
@@ -182,7 +205,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         workspace::track(&archive, activity)?;
         return Ok(());
     }
-    if mode != "reports" || option.is_some() {
+    if (mode != "reports" && mode != "agent") || option.is_some() {
         return Err(usage.into());
     }
     let mut settings = HashMap::new();
@@ -220,7 +243,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         http,
         endpoint: format!("https://api.telegram.org/bot{token}"),
     };
-    telegram.serve(&mut history, &admins)
+    let limits = (mode == "agent").then(restrictions::Restrictions::start);
+    telegram.serve(&mut history, &admins, limits.as_ref())
 }
 
 #[cfg(test)]
@@ -376,7 +400,9 @@ mod tests {
                 .into(),
             endpoint,
         };
-        let error = telegram.serve(&mut History::default(), &[42]).unwrap_err();
+        let error = telegram
+            .serve(&mut History::default(), &[42], None)
+            .unwrap_err();
         assert!(error.to_string().contains("401"));
         let received = server.join().unwrap();
         for ((request, _), method) in
