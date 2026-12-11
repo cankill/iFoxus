@@ -25,7 +25,7 @@ actual_modes=$(lsbom -p fm/ "$work/pkg/Bom" | awk '{print $1, $2, $3}' | LC_ALL=
 [[ "$actual_modes" == "$expected_modes" ]] || { echo "Unexpected package modes or owners: $actual_modes" >&2; exit 1; }
 for binary in ifocus ifocusd; do
     [[ -f "$payload/$binary" && ! -L "$payload/$binary" && -x "$payload/$binary" ]]
-    [[ "$(lipo -archs "$payload/$binary")" == arm64 ]]
+    [[ "$(lipo "$payload/$binary" -archs)" == arm64 ]]
     codesign --verify --strict "$payload/$binary"
     codesign -dvv "$payload/$binary" 2>&1 | grep -Fx "Identifier=com.simplemoves.$binary"
     plist="$payload/launchd/com.simplemoves.$binary.plist"

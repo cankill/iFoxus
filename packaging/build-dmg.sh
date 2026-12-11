@@ -35,7 +35,7 @@ keychain_args=()
 if [[ -n "${IFOCUS_SIGNING_KEYCHAIN:-}" ]]; then keychain_args=(--keychain "$IFOCUS_SIGNING_KEYCHAIN"); fi
 for binary in ifocus ifocusd; do
     install -m 0755 "$IFOCUS_BIN_DIR/$binary" "$payload/$binary"
-    lipo -verify_arch arm64 "$payload/$binary"
+    lipo "$payload/$binary" -verify_arch arm64
     if [[ -n "$IFOCUS_APP_IDENTITY" ]]; then
         codesign --force --options runtime --timestamp --identifier "com.simplemoves.$binary" \
             ${keychain_args[@]+"${keychain_args[@]}"} --sign "$IFOCUS_APP_IDENTITY" "$payload/$binary"
