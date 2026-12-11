@@ -82,22 +82,66 @@ pub(crate) fn track(root: &Path) -> io::Result<()> {
         session.activate(active.as_ref(), Local::now())?;
         eprintln!("Recording foreground application time locally. Press Ctrl-C to finish.");
         let run_loop = NSRunLoop::mainRunLoop();
-        let mut last_flush = Instant::now();
-        loop {
+        run_session(&mut session, &changes, &stop, || {
             autoreleasepool(|_| run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.25)));
-            for (at, app) in changes.try_iter() {
-                session.activate(app.as_ref(), at)?;
-            }
-            if stop.load(Ordering::Relaxed) {
-                return session.flush(Local::now());
-            }
-            if last_flush.elapsed() >= Duration::from_secs(30) {
-                session.flush(Local::now())?;
-                last_flush = Instant::now();
-            }
-        }
+            Local::now()
+        })
     })();
     // Remove the exact observer returned by the registration above.
     unsafe { center.removeObserver((*token).as_ref()) };
     result
+}
+
+fn run_session(
+    session: &mut Session,
+    changes: &mpsc::Receiver<(DateTime<Local>, Option<AppInfo>)>,
+    stop: &AtomicBool,
+    mut pump: impl FnMut() -> DateTime<Local>,
+) -> io::Result<()> {
+    let mut last_flush = Instant::now();
+    loop {
+        let now = pump();
+        for (at, app) in changes.try_iter() {
+            session.activate(app.as_ref(), at)?;
+        }
+        if stop.load(Ordering::Relaxed) {
+            return session.flush(now);
+        }
+        if last_flush.elapsed() >= Duration::from_secs(30) {
+            session.flush(now)?;
+            last_flush = Instant::now();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeDelta, TimeZone};
+    use ifocus::{History, Period};
+
+    #[test]
+    fn stop_before_first_checkpoint_flushes_the_last_activation() {
+        let root = tempfile::tempdir().unwrap();
+        let start = Local.timestamp_opt(1_800_000_000, 0).unwrap();
+        let mut session = Session::open(root.path(), start).unwrap();
+        let (sender, changes) = mpsc::channel();
+        let app = AppInfo {
+            bundle_id: "example.Editor".into(),
+            ..Default::default()
+        };
+        sender.send((start, Some(app))).unwrap();
+        let stop = AtomicBool::new(false);
+        run_session(&mut session, &changes, &stop, || {
+            stop.store(true, Ordering::Relaxed);
+            start + TimeDelta::milliseconds(1600)
+        })
+        .unwrap();
+        let apps = History::load(root.path())
+            .unwrap()
+            .report(start, Period::Hour, 0)
+            .unwrap()
+            .apps;
+        assert_eq!(apps, [("Editor".to_owned(), 1600)]);
+    }
 }

@@ -56,11 +56,16 @@ impl Session {
         self.flush(at)?;
         self.active = None;
         let Some(app) = app else { return Ok(()) };
-        if app.bundle_id.is_empty() || app.bundle_id.eq_ignore_ascii_case("com.apple.loginwindow") {
+        if app.bundle_id.is_empty() {
             return Ok(());
         }
         if app.bundle_id.contains(['/', '\0']) {
             return Err(io::Error::other("invalid bundle identifier"));
+        }
+        // The Go database keeps raw lock time, but omits loginwindow from the app dictionary.
+        if app.bundle_id.eq_ignore_ascii_case("com.apple.loginwindow") {
+            self.active = Some(app.bundle_id.clone());
+            return Ok(());
         }
         let bucket = self.root.join("apps");
         directory(&bucket)?;
@@ -92,7 +97,7 @@ impl Session {
             let bucket = self.root.join(start.format("%Y-%m-%dT%H").to_string());
             directory(&bucket)?;
             let path = bucket.join(format!("{id}.sdb"));
-            let mut data = String::new();
+            let mut data = Vec::new();
             let previous = match OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -102,9 +107,19 @@ impl Session {
                     if !file.metadata()?.is_file() {
                         return Err(io::Error::other("invalid counter file"));
                     }
-                    file.read_to_string(&mut data)?;
-                    data.parse::<i64>()
-                        .map_err(|_| io::Error::other("invalid archive counter"))?
+                    file.read_to_end(&mut data)?;
+                    if data.is_empty() {
+                        0
+                    } else if let Some(value) = std::str::from_utf8(&data)
+                        .ok()
+                        .and_then(|text| text.parse::<i64>().ok())
+                    {
+                        value
+                    } else {
+                        eprintln!("Skipping interval with an invalid existing counter.");
+                        self.from_ms = next;
+                        continue;
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
                 Err(e) => return Err(e),
@@ -166,6 +181,11 @@ mod tests {
         }
         let current = root.path().join(now.format("%Y-%m-%dT%H").to_string());
         let merged = current == old;
+        assert_eq!(
+            fs::read_to_string(current.join("com.apple.loginwindow.sdb")).unwrap(),
+            "6000"
+        );
+        assert!(!root.path().join("apps/com.apple.loginwindow.sdb").exists());
         let history = History::load(root.path()).unwrap();
         assert_eq!(
             history.report(now, Period::Hour, 0).unwrap().apps,
@@ -183,6 +203,7 @@ mod tests {
                 (old.as_path(), "test.Editor.sdb"),
                 (&current, "test.Editor.sdb"),
                 (&current, "test.Player.sdb"),
+                (&current, "com.apple.loginwindow.sdb"),
             ] {
                 let relative = bucket.strip_prefix(root.path()).unwrap().join(name);
                 assert_eq!(
@@ -193,5 +214,36 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn empty_counters_start_at_zero_and_corrupt_values_are_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let start = Local.timestamp_opt(1_800_000_000, 0).unwrap();
+        let bucket = root.path().join(start.format("%Y-%m-%dT%H").to_string());
+        directory(&bucket).unwrap();
+        let first = AppInfo {
+            bundle_id: "test.Corrupt".into(),
+            ..Default::default()
+        };
+        let next = AppInfo {
+            bundle_id: "test.Empty".into(),
+            ..Default::default()
+        };
+        fs::write(bucket.join("test.Corrupt.sdb"), [0xff, 0x12]).unwrap();
+        fs::write(bucket.join("test.Empty.sdb"), "").unwrap();
+        let mut session = Session::open(root.path(), start).unwrap();
+        session.activate(Some(&first), start).unwrap();
+        session
+            .activate(Some(&next), start + TimeDelta::milliseconds(500))
+            .unwrap();
+        session.flush(start + TimeDelta::seconds(2)).unwrap();
+        assert_eq!(
+            fs::read(bucket.join("test.Corrupt.sdb")).unwrap(),
+            [0xff, 0x12]
+        );
+        assert_eq!(
+            fs::read_to_string(bucket.join("test.Empty.sdb")).unwrap(),
+            "1500"
+        );
     }
 }
