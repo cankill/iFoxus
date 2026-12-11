@@ -1,6 +1,8 @@
 mod presence;
+mod schedule;
 use crate::{History, Period, Report};
 use chrono::{DateTime, Local};
+pub use schedule::PresenceSchedule;
 use serde_json::{Value, json};
 use std::io;
 
@@ -114,6 +116,13 @@ enum Kind {
     Activity,
     Presence,
     PresenceSettings,
+    WebMenu,
+    MediaMenu,
+    Url,
+    Video,
+    Screen,
+    Audio,
+    PresenceCheck,
 }
 
 #[derive(Clone, Copy)]
@@ -126,7 +135,8 @@ struct Query {
 impl Query {
     fn command(name: &str) -> Option<Self> {
         let period = match name {
-            "hourly" | "stats" | "sites" | "activity" => Period::Hour,
+            "hourly" | "stats" | "sites" | "activity" | "web" | "media" | "url" | "video"
+            | "photo" | "screen" | "record" | "presence" => Period::Hour,
             "daily" | "presence_status" => Period::Day,
             "weekly" => Period::Week,
             _ => return None,
@@ -134,6 +144,13 @@ impl Query {
         Some(Self {
             period,
             kind: match name {
+                "web" => Kind::WebMenu,
+                "media" => Kind::MediaMenu,
+                "url" => Kind::Url,
+                "photo" | "video" => Kind::Video,
+                "screen" => Kind::Screen,
+                "record" => Kind::Audio,
+                "presence" => Kind::PresenceCheck,
                 "sites" => Kind::Sites,
                 "presence_status" => Kind::PresenceSettings,
                 "activity" => Kind::Activity,
@@ -147,6 +164,9 @@ impl Query {
         let (action, payload) = data.split_once('|').unwrap_or((data, ""));
         if matches!(action, "hub-presence-settings" | "presence-status") {
             return Self::command("presence_status");
+        }
+        if action == "presence-check" {
+            return Self::command("presence");
         }
         let presence = action.starts_with("presence-report-");
         if let Some(suffix) = action
@@ -184,8 +204,21 @@ impl Query {
             });
         }
         if let Some(hub) = action.strip_prefix("hub-") {
-            return Self::command(hub)
-                .filter(|_| matches!(hub, "hourly" | "daily" | "weekly" | "sites"));
+            return Self::command(hub).filter(|_| {
+                matches!(
+                    hub,
+                    "hourly"
+                        | "daily"
+                        | "weekly"
+                        | "sites"
+                        | "url"
+                        | "video"
+                        | "photo"
+                        | "record"
+                        | "screen"
+                        | "presence"
+                )
+            });
         }
         let (prefix, direction) = action.split_once('-')?;
         if !matches!(direction, "prev" | "next") {
@@ -201,6 +234,18 @@ impl Query {
         query.shift = payload.parse::<i64>().unwrap_or(0).max(0);
         Some(query)
     }
+}
+
+fn menu(title: &str, actions: &[(&str, &str)]) -> Value {
+    let keys = actions
+        .iter()
+        .map(|(label, action)| button(label, action))
+        .collect();
+    json!({"blocks":[{"type":"heading","size":6,"text":title},buttons(keys)]})
+}
+
+fn notice(title: &str, text: &str) -> Value {
+    json!({"blocks":[{"type":"heading","size":6,"text":title},{"type":"paragraph","text":text}]})
 }
 
 fn app_info(history: &History, name: &str) -> Value {
@@ -323,21 +368,60 @@ pub fn handle(
         return Ok(calls);
     };
     let Some(q) = query else { return Ok(calls) };
-    let result = if q.kind == Kind::PresenceSettings {
-        Ok((presence::settings(history.archive_root(), now), None))
-    } else if q.kind == Kind::Presence {
-        presence::render(history.activity.presence_days(), now, q.period, q.shift)
-            .map(|m| (m, None))
-    } else if q.kind == Kind::Activity {
-        history
+    let result = match q.kind {
+        Kind::PresenceSettings => Ok((schedule::archived(history.archive_root(), now), None)),
+        Kind::Presence => {
+            presence::render(history.activity.presence_days(), now, q.period, q.shift)
+                .map(|m| (m, None))
+        }
+        Kind::Activity => history
             .activity
             .report(now, q.period, q.shift)
-            .and_then(render_activity)
-    } else {
-        let sites = q.kind == Kind::Sites;
-        history
-            .report_for(now, q.period, q.shift, sites)
-            .map(|report| (render(report, q.period, sites), None))
+            .and_then(render_activity),
+        Kind::Sites | Kind::Usage => {
+            let sites = q.kind == Kind::Sites;
+            history
+                .report_for(now, q.period, q.shift, sites)
+                .map(|r| (render(r, q.period, sites), None))
+        }
+        Kind::WebMenu => Ok((
+            menu("Web", &[("URL", "hub-url"), ("Sites", "hub-sites")]),
+            None,
+        )),
+        Kind::MediaMenu => Ok((
+            menu(
+                "Media",
+                &[
+                    ("Video", "hub-video"),
+                    ("Screen", "hub-screen"),
+                    ("Audio", "hub-record"),
+                    ("Presence", "hub-presence"),
+                    ("Presence settings", "hub-presence-settings"),
+                ],
+            ),
+            None,
+        )),
+        Kind::Url => Ok((
+            notice(
+                "Browser URL unavailable",
+                "This version does not read the active tab. Use /sites for domain history.",
+            ),
+            None,
+        )),
+        Kind::PresenceCheck => Ok((
+            notice(
+                "Presence unavailable",
+                "This version does not take live camera observations. Use /presence_status for the schedule and reports.",
+            ),
+            None,
+        )),
+        Kind::Video | Kind::Screen | Kind::Audio => Ok((
+            notice(
+                "Media unavailable",
+                "Live media capture is unavailable in this version of iFocus.",
+            ),
+            None,
+        )),
     };
     let (rich_message, chart_png) = match result {
         Ok(result) => result,

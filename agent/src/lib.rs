@@ -6,6 +6,6 @@ mod history;
 mod telegram;
 pub use chin::progress as label_progress;
 pub use history::{AppInfo, History, Period, Report};
-pub use telegram::{ApiCall, authorized, handle};
+pub use telegram::{ApiCall, PresenceSchedule, authorized, handle};
 
 pub use activity::{ActivityCheckpoint, Bucket as InputBucket, Minute as InputMinute};

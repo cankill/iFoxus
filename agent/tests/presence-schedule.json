@@ -1,0 +1,214 @@
+[
+  {
+    "action": "status",
+    "active": false,
+    "arg": "",
+    "days": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "enabled": false,
+    "end": 1080,
+    "mode": "daily",
+    "seconds": 0,
+    "start": 480
+  },
+  {
+    "action": "on",
+    "active": false,
+    "arg": "22:00-06:00 Fri,Mon,Mon",
+    "days": [
+      1,
+      5
+    ],
+    "enabled": true,
+    "end": 360,
+    "mode": "daily",
+    "seconds": 0,
+    "start": 1320
+  },
+  {
+    "action": "status",
+    "active": true,
+    "arg": "",
+    "days": [
+      1,
+      5
+    ],
+    "enabled": true,
+    "end": 360,
+    "mode": "daily",
+    "seconds": 36000,
+    "start": 1320
+  },
+  {
+    "action": "on",
+    "active": false,
+    "arg": "Wed,Sat",
+    "days": [
+      3,
+      6
+    ],
+    "enabled": true,
+    "end": 360,
+    "mode": "daily",
+    "seconds": 0,
+    "start": 1320
+  },
+  {
+    "action": "off",
+    "active": false,
+    "arg": "",
+    "days": [
+      3,
+      6
+    ],
+    "enabled": false,
+    "end": 360,
+    "mode": "daily",
+    "seconds": 0,
+    "start": 1320
+  },
+  {
+    "action": "on",
+    "active": true,
+    "arg": "",
+    "days": null,
+    "enabled": true,
+    "end": 0,
+    "mode": "always",
+    "seconds": 0,
+    "start": 0
+  },
+  {
+    "action": "on",
+    "active": true,
+    "arg": "15:00",
+    "days": null,
+    "enabled": true,
+    "end": 0,
+    "mode": "until",
+    "seconds": 0,
+    "start": 0,
+    "until": "2026-09-08 15:00:00"
+  },
+  {
+    "action": "on",
+    "active": true,
+    "arg": "18:45",
+    "days": null,
+    "enabled": true,
+    "end": 0,
+    "mode": "until",
+    "seconds": 0,
+    "start": 0,
+    "until": "2026-09-07 18:45:00"
+  },
+  {
+    "action": "on",
+    "active": true,
+    "arg": "1D10h20m30S",
+    "days": null,
+    "enabled": true,
+    "end": 0,
+    "mode": "until",
+    "seconds": 0,
+    "start": 0,
+    "until": "2026-09-09 02:50:45"
+  },
+  {
+    "action": "on",
+    "active": true,
+    "arg": "30s",
+    "days": null,
+    "enabled": true,
+    "end": 0,
+    "mode": "until",
+    "seconds": 0,
+    "start": 0,
+    "until": "2026-09-07 16:30:45"
+  },
+  {
+    "action": "status",
+    "active": true,
+    "arg": "",
+    "days": null,
+    "enabled": true,
+    "end": 0,
+    "mode": "until",
+    "seconds": 29,
+    "start": 0,
+    "until": "2026-09-07 16:30:45"
+  },
+  {
+    "action": "status",
+    "active": false,
+    "arg": "",
+    "days": null,
+    "enabled": false,
+    "end": 0,
+    "mode": "until",
+    "seconds": 30,
+    "start": 0,
+    "until": "2026-09-07 16:30:45"
+  },
+  {
+    "action": "on",
+    "active": false,
+    "arg": "Fri",
+    "days": [
+      5
+    ],
+    "enabled": true,
+    "end": 0,
+    "mode": "always",
+    "seconds": 31,
+    "start": 0
+  },
+  {
+    "action": "on",
+    "active": false,
+    "arg": "00:00-00:00",
+    "days": [
+      5
+    ],
+    "enabled": true,
+    "end": 0,
+    "mode": "daily",
+    "seconds": 31,
+    "start": 0
+  },
+  {
+    "action": "on",
+    "arg": "0s",
+    "error": "presence duration must be greater than zero",
+    "seconds": 0
+  },
+  {
+    "action": "on",
+    "arg": "2s1h",
+    "error": "invalid presence period \"2s1h\"",
+    "seconds": 0
+  },
+  {
+    "action": "on",
+    "arg": "1m 2h",
+    "error": "specify only one time or duration expression",
+    "seconds": 0
+  },
+  {
+    "action": "on",
+    "arg": "Mon Fri",
+    "error": "specify weekdays only once",
+    "seconds": 0
+  },
+  {
+    "action": "on",
+    "arg": "99999999999999d",
+    "error": "presence duration \"99999999999999d\" is too large",
+    "seconds": 0
+  }
+]

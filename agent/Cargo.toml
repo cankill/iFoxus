@@ -19,8 +19,10 @@ resvg = { version = "0.45", default-features = false, features = ["text", "syste
 ifocus-vision = { path = ".." }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
 block2 = "0.6"
-libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication"] }
 objc2-foundation = { version = "0.3", features = ["block2"] }
 signal-hook = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

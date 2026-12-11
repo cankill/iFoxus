@@ -257,3 +257,206 @@ fn refreshing_both_domain_formats_replaces_old_totals_after_publication() {
             .is_empty()
     );
 }
+
+#[test]
+fn web_and_media_hubs_route_legacy_and_unavailable_actions() {
+    let history = History::default();
+    let now = Local::now();
+    for (name, title, actions) in [
+        ("/web", "Web", &["hub-url", "hub-sites"][..]),
+        (
+            "/MEDIA@ArchiveBot",
+            "Media",
+            &[
+                "hub-video",
+                "hub-screen",
+                "hub-record",
+                "hub-presence",
+                "hub-presence-settings",
+            ][..],
+        ),
+    ] {
+        let calls = handle(&history, &[19], now, &command(19, name)).unwrap();
+        assert_eq!(calls.len(), 1, "{name}");
+        let blocks = &calls[0].body["rich_message"]["blocks"];
+        assert_eq!(blocks[0]["text"], title);
+        let keys = blocks[1]["buttons"].as_array().unwrap();
+        assert_eq!(keys.len(), actions.len());
+        for (key, action) in keys.iter().zip(actions) {
+            assert_eq!(key["callback_data"], format!("\u{c}{action}"));
+        }
+    }
+    for (name, action) in [
+        ("/url", "hub-url"),
+        ("/photo", "hub-photo"),
+        ("/video", "hub-video"),
+        ("/record 3", "hub-record"),
+        ("/screen", "hub-screen"),
+        ("/presence", "presence-check"),
+    ] {
+        let direct = handle(&history, &[19], now, &command(19, name)).unwrap();
+        let update = callback(19, &format!("\u{c}{action}"));
+        let via = handle(&history, &[19], now, &update).unwrap();
+        assert_eq!(direct.len(), 1);
+        assert_eq!(via.len(), 2);
+        assert_eq!(via[0].method, "answerCallbackQuery");
+        assert_eq!(via[1].body["rich_message"], direct[0].body["rich_message"]);
+        assert!(handle(&history, &[7], now, &update).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn administrator_sets_a_legacy_presence_schedule_and_it_survives_restart() {
+    use ifocus::PresenceSchedule;
+    let temp = tempfile::tempdir().unwrap();
+    let open = || PresenceSchedule::new(temp.path(), |_| None);
+    let schedule = open();
+    let now = Local.with_ymd_and_hms(2026, 9, 7, 16, 30, 15).unwrap();
+    let update = command(19, "/presence_on@ArchiveBot 22:00-06:00 Mon,Fri,Mon");
+    assert!(schedule.handle(&[8], now, &update).unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+    let response = schedule.handle(&[19], now, &update).unwrap();
+    assert_eq!(response[0].method, "sendRichMessage");
+    let data = || std::fs::read(temp.path().join("presence-settings.json")).unwrap();
+    let before = data();
+    let policy: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(policy["version"], 1);
+    assert_eq!(policy["policy"]["work_days"], json!([1, 5]));
+    assert_eq!(policy["policy"]["start_minute"], 1320);
+    for input in [
+        "0s",
+        "2h1d",
+        "40:00",
+        "1h 2h",
+        "Mon Tue",
+        "184467440737095516150d",
+    ] {
+        let r = schedule
+            .handle(&[19], now, &command(19, &format!("/presence_on {input}")))
+            .unwrap();
+        assert_eq!(
+            r[0].body["rich_message"]["blocks"][0]["text"],
+            "Invalid presence period"
+        );
+        assert_eq!(data(), before);
+    }
+    let next = open();
+    let reply = next
+        .handle(
+            &[19],
+            now + chrono::Duration::hours(10),
+            &command(19, "/presence_status"),
+        )
+        .unwrap();
+    assert!(
+        reply[0].body["rich_message"]["blocks"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Scheduled now: Yes")
+    );
+    let reply = next
+        .handle(&[19], now, &callback(19, "\u{c}presence-disable"))
+        .unwrap();
+    assert_eq!(reply.len(), 2);
+    assert_eq!(reply[0].method, "answerCallbackQuery");
+    let saved: Value = serde_json::from_slice(&data()).unwrap();
+    assert_eq!(saved["policy"]["enabled"], false);
+    assert_eq!(saved["policy"]["work_days"], json!([1, 5]));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn selected_presence_frames_use_the_go_maxima_and_fail_on_unreadable_input() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+    let run = |files: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ifocus"))
+            .args(["detect", "presence"])
+            .args(files.iter().map(|name| fixtures.join(name)))
+            .output()
+            .unwrap()
+    };
+    let single = run(&["blank.png"]);
+    assert!(single.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&single.stdout).unwrap(),
+        json!({"humans":0,"faces":0,"present":false})
+    );
+    let face = run(&["pinch.jpg"]);
+    let detected: Value = serde_json::from_slice(&face.stdout).unwrap();
+    let series = run(&["blank.png", "pinch.jpg", "pinch.jpg"]);
+    assert!(
+        series.status.success(),
+        "{}",
+        String::from_utf8_lossy(&series.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&series.stdout).unwrap(),
+        json!({"frames":3,"faces":detected["faces"],"humans":detected["humans"],"present":true})
+    );
+    let missing = run(&["pinch.jpg", "missing-image"]);
+    assert!(!missing.status.success());
+    assert!(missing.stdout.is_empty());
+}
+
+#[test]
+fn schedule_commands_match_reopened_go_controller() {
+    let steps: Vec<Value> = serde_json::from_str(include_str!("presence-schedule.json")).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("presence-settings.json");
+    let start = Local.with_ymd_and_hms(2026, 9, 7, 16, 30, 15).unwrap();
+    for step in steps {
+        let now = start + chrono::Duration::seconds(step["seconds"].as_i64().unwrap());
+        let input = format!(
+            "/presence_{} {}",
+            step["action"].as_str().unwrap(),
+            step["arg"].as_str().unwrap()
+        );
+        let before = std::fs::read(&path).ok();
+        let controller = ifocus::PresenceSchedule::new(temp.path(), |_| None);
+        let calls = controller.handle(&[19], now, &command(19, &input)).unwrap();
+        let result = calls[0].body["rich_message"]["blocks"][1]["text"]
+            .as_str()
+            .unwrap();
+        if let Some(err) = step["error"].as_str() {
+            assert_eq!(result.lines().next(), Some(err), "{input}");
+            assert_eq!(std::fs::read(&path).ok(), before);
+            continue;
+        }
+        let active = if step["active"] == true {
+            "Scheduled now: Yes"
+        } else {
+            "Scheduled now: No"
+        };
+        assert!(result.lines().any(|s| s == active), "{input}: {result}");
+        if !path.exists() {
+            assert_eq!(step["action"], "status");
+            continue;
+        }
+        let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let policy = &stored["policy"];
+        assert_eq!(policy["enabled"], step["enabled"]);
+        assert_eq!(policy["mode"], step["mode"]);
+        assert_eq!(
+            policy["start_minute"].as_u64().unwrap_or_default(),
+            step["start"]
+        );
+        assert_eq!(
+            policy["end_minute"].as_u64().unwrap_or_default(),
+            step["end"]
+        );
+        assert_eq!(
+            policy["work_days"].as_array().cloned().unwrap_or_default(),
+            step["days"].as_array().cloned().unwrap_or_default()
+        );
+        if let Some(until) = step["until"].as_str() {
+            let at =
+                chrono::DateTime::parse_from_rfc3339(policy["until"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                at.with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string(),
+                until
+            );
+        }
+    }
+}

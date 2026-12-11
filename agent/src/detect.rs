@@ -4,20 +4,34 @@ use serde_json::json;
 use std::{error::Error, ffi::OsString, path::PathBuf};
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    let usage = "usage: ifocus detect presence IMAGE | ifocus detect chin IMAGE [COMPILED_MODEL]";
+    let usage = "usage: ifocus detect presence IMAGE [IMAGE ...] | ifocus detect chin IMAGE [COMPILED_MODEL]";
     let kind = args.next().ok_or(usage)?;
     if kind == "review" {
         return review(args);
     }
     let image = PathBuf::from(args.next().ok_or(usage)?);
+    if kind == "presence" {
+        let mut result = analyze_presence(&image)?;
+        let mut frames = 1;
+        for path in args {
+            let frame = analyze_presence(&PathBuf::from(path))?;
+            result.humans = result.humans.max(frame.humans);
+            result.faces = result.faces.max(frame.faces);
+            frames += 1;
+        }
+        let mut output =
+            json!({"humans":result.humans,"faces":result.faces,"present":result.present()});
+        if frames > 1 {
+            output["frames"] = frames.into();
+        }
+        println!("{output}");
+        return Ok(());
+    }
     let model = args.next().map(PathBuf::from);
     if args.next().is_some() {
         return Err(usage.into());
     }
-    let output = if kind == "presence" && model.is_none() {
-        let result = analyze_presence(&image)?;
-        json!({"humans":result.humans, "faces":result.faces, "present":result.present()})
-    } else if kind == "chin" {
+    let output = if kind == "chin" {
         let result = ChinDetector::default().analyze(&image, model.as_deref())?;
         let pinch = result.pinch.map(|p| json!({
             "score":p.score,

@@ -139,6 +139,7 @@ impl Telegram {
         history: &mut History,
         admins: &[i64],
         limits: Option<&restrictions::Restrictions>,
+        schedule: Option<&ifocus::PresenceSchedule>,
         mut ready_file: Option<&Path>,
     ) -> Result<(), Box<dyn Error>> {
         let mut offset = 0;
@@ -174,7 +175,9 @@ impl Telegram {
             let mut refreshed = None;
             for update in batch {
                 let id = update["update_id"].as_i64().ok_or("invalid update id")?;
-                let action = limits.and_then(|limits| limits.handle(admins, update));
+                let action = schedule
+                    .and_then(|s| s.handle(admins, Local::now(), update))
+                    .or_else(|| limits.and_then(|limits| limits.handle(admins, update)));
                 #[cfg(target_os = "macos")]
                 let action = action.or_else(|| {
                     limits?;
@@ -306,13 +309,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         http,
         endpoint: format!("https://api.telegram.org/bot{token}"),
     };
+    let schedule = (mode == "agent").then(|| ifocus::PresenceSchedule::new(&archive, setting));
     #[cfg(target_os = "macos")]
-    if mode == "agent" {
+    if let Some(schedule) = schedule {
         return run_agent(
             telegram,
             History::open_lazy(&archive),
             admins,
             archive.canonicalize()?,
+            schedule,
         );
     }
     let mut history = History::load(&archive)?;
@@ -322,6 +327,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         &mut history,
         &admins,
         limits.as_ref(),
+        schedule.as_ref(),
         ready_file.as_deref(),
     )
 }
@@ -332,6 +338,7 @@ fn run_agent(
     mut history: History,
     admins: Vec<i64>,
     database: PathBuf,
+    schedule: ifocus::PresenceSchedule,
 ) -> Result<(), Box<dyn Error>> {
     use recording::Mode;
     let preferences = recording::preference_file()?;
@@ -346,7 +353,13 @@ fn run_agent(
         }
         let limits = restrictions::Restrictions::start();
         while !bot_stop.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Err(err) = telegram.serve(&mut history, &admins, Some(&limits), Some(&ready)) {
+            if let Err(err) = telegram.serve(
+                &mut history,
+                &admins,
+                Some(&limits),
+                Some(&schedule),
+                Some(&ready),
+            ) {
                 eprintln!("Telegram polling stopped: {err}");
             }
             let _ = std::fs::remove_file(&ready);
@@ -531,7 +544,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let ready = temp.path().join("ready");
         let error = telegram
-            .serve(&mut History::default(), &[42], None, Some(&ready))
+            .serve(&mut History::default(), &[42], None, None, Some(&ready))
             .unwrap_err();
         assert!(error.to_string().contains("401"));
         let received = server.join().unwrap();

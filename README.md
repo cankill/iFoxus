@@ -2,7 +2,7 @@
 
 The Rust library analyzes one local image at a time on macOS. Use `analyze_presence` for counts of upper bodies and faces, and `ChinDetector::analyze` for chin-pinch detection. Apple Vision supplies face and hand landmarks. A compiled Core ML classifier, when supplied, scores the chin crop only after a geometric match.
 
-The installed binary also accepts `ifocus detect presence IMAGE` and `ifocus detect chin IMAGE [COMPILED_MODEL]`. Both commands analyze one selected local file and print JSON.
+The installed binary also accepts `ifocus detect presence IMAGE` and `ifocus detect chin IMAGE [COMPILED_MODEL]`. Both commands print JSON. For a series of selected files, run `ifocus detect presence IMAGE [IMAGE ...]`. It reports the maximum face and human counts across frames, following the Go camera check, and reports an error if any frame cannot be analyzed.
 
 `ifocus detect review COMPILED_MODEL FRAME FRAME [FRAME ...]` selects a candidate from local frames. Pass `-` for geometry-only evaluation. It requires two frames above threshold, returns the zero-based index of the best qualifying frame, and distinguishes alerts from active-learning samples. The three threshold settings use the Go environment names `FACE_TOUCH_THRESHOLD_PERCENT`, `FACE_TOUCH_MODEL_THRESHOLD_PERCENT` and `FACE_TOUCH_ACTIVE_LEARNING_MIN_PERCENT`.
 
@@ -21,6 +21,10 @@ The Swift trainer is in `tools/facetouch-trainer/main.swift`. Build it with `xcr
 Build the Rust agent with `cargo build --release -p ifocus`. Start `ifocus reports /path/to/archive` with a copy of a Go statistics database, a Telegram bot token in `TG_BOT_TOKEN`, and an explicit comma-separated `TG_ADMIN_IDS` allowlist. The agent also accepts the Go environment file via `PARENTAL_CONTROL_ENV` or `IFOCUS_ENV`. Environment variables take precedence. The existing Salt configuration supplies the administrator list. Installations that relied on a compiled-in Go default must set their existing administrator IDs in private configuration before starting iFocus.
 
 The command serves Telegram queries until interrupted. Before each authorized update batch it refreshes application and activity buckets published by the Rust tracker. Use a test bot during migration so the running Go service and Rust agent do not compete for updates. The supported commands for historical usage are `/stats`, `/hourly`, `/daily`, `/weekly` and `/sites`. The `/activity` command renders an hourly, daily or weekly PNG with the archived input counts and presence intervals. Old navigation buttons can edit existing charts. Use `/info NAME` to look up tracked applications by the name shown in a usage report. The reader loads the Go `apps` dictionary, including multiple bundles with the same display name. Existing period and navigation buttons remain usable. See the [reference command inventory](docs/command-compatibility.md).
+
+The `/web` and `/media` menus recognize the existing Telegram buttons. Sites opens the archived domain report. Current-tab lookup, live camera checks, screen capture and audio/video capture display an availability message in this build.
+
+In `agent` mode, `/presence_on 22:00-06:00 Mon,Fri` saves an overnight schedule starting on the selected days. A clock time such as `18:30` expires at the next occurrence. A duration such as `1d10h30s` is relative to the current time. `/presence_on` with no argument enables the full week. `/presence_off` preserves the saved window and disables it. The agent uses the Go version-1 settings file and shows whether the schedule applies at the time of the request. Camera monitoring is still pending. The `reports` command only reads this file.
 
 Use `/presence_status` to view the saved presence schedule and open daily or weekly historical reports. The report shows present, away and unavailable time. `/chin` summarizes the existing face-touch labels, model alerts and training counts from metadata.
 
